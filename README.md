@@ -39,7 +39,23 @@ py -m pip install --target .data/uv uv
 .data/uv/bin/uv.exe pip install --python .data/ocr-env/Scripts/python.exe ndlocr-lite==2.0.0 pypdfium2==4.30.0
 ```
 
-## PDFをファイル名で登録する
+### NVIDIA GPUでOCRする（Windows・任意）
+
+上のセットアップ後、プロジェクト直下のPowerShellで `nvidia-smi` を実行し、GPU名が表示されることを確認する。GPUを使う場合だけ、次のコマンドでCUDA用ライブラリを `.data/ocr-gpu` に追加する。CPU用の環境はそのまま残す。ダウンロードは約1.7GBで、展開用に数GBの空き容量が必要。
+
+```powershell
+.data/uv/bin/uv.exe pip install --python .data/ocr-env/Scripts/python.exe --target .data/ocr-gpu --no-deps onnxruntime-gpu==1.22.0 nvidia-cuda-runtime-cu12 nvidia-cuda-nvrtc-cu12 nvidia-cublas-cu12 nvidia-cufft-cu12 nvidia-cudnn-cu12==9.29.0.40
+```
+
+実際の史料を取り込む前に、一時PDFで動作確認できる。
+
+```powershell
+.data/ocr-env/Scripts/python.exe lib/test_ocr.py
+```
+
+`OCR cuda` はGPUでの処理開始、`CUDA 初期化成功` は各モデルの初期化を示す。途中で `GPU処理失敗` が出ずに `PDF OCR OK` まで進めばGPUでの検証は完了。GPUの初期化や推論に失敗すると、そのバッチから同じPDFの最後までCPUで処理する。CPUでも失敗した場合は処理を中止し、既存のJSONを維持する。
+
+### PDFをファイル名で登録する
 
 1. プロジェクトの `sources/` にPDFを置く。日本語、全角括弧、空白を含む名前も使用可能。
 2. `lib/books.config.ts` にファイル名を拡張子まで正確に書く。下の例は2冊を登録した場合。手元にあるものだけを記載する。
@@ -56,6 +72,7 @@ export default [
 ### ローカルOCR
 
 ```powershell
+pnpm ocr --dry-run
 pnpm ocr
 ```
 
@@ -66,6 +83,23 @@ pnpm ocr "古文書 （上）.pdf" --from 15 --to 50
 ```
 
 通常はPDFの1ページ目を1と数える。原典の途中から始まるPDFでは `--first 9` のように先頭のコマ番号を指定できる。この場合は第9コマがPDFの1ページ目で、範囲も原典のコマ番号で指定する。
+
+### 中断からの再開と再認識
+
+既定の `--device auto` はGPU環境があればCUDAを試し、なければCPUを使う。CPUだけで処理するには `--device cpu` を付ける。
+
+最大12ページずつ、完了した分を `.data/ocr/pages.sqlite` に保存する。中断時は同じコマンドを再実行する。PDFの内容とNDLOCR-Liteのバージョンが同じなら、範囲を変えても処理済みページを再利用する。CPUとGPUでキャッシュは共通。`DATA_DIR` を設定した場合は、SQLiteとJSONの両方をその配下の `ocr/` に保存する。
+
+```powershell
+# キャッシュを使ってJSONを作り直す
+pnpm ocr "御日誌.pdf" --replace
+
+# キャッシュを使わず、GPU優先で再認識する
+pnpm ocr "御日誌.pdf" --replace --refresh
+
+# CPUで再認識する
+pnpm ocr "御日誌.pdf" --replace --refresh --device cpu
+```
 
 保存先は既定で `.data/ocr/御日誌.pdf.json`。同名ファイルの再取り込みには `pnpm ocr "御日誌.pdf" --replace` を使う。指定した範囲だけで既存のJSON全体を置き換えるので注意。日次生成の範囲だけを変える場合は設定の `range` を変更すればよい。
 
