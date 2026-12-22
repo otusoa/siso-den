@@ -1,0 +1,20 @@
+{
+  "dependencies": {
+    "nuxt": "^4.7.1",
+    "vue": "^3.5.48",
+    "vue-router": "^5.7.6"
+  },
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.29.0",
+  "scripts": {
+    "dev": "nuxt dev",
+    "build": "nuxt build",
+    "start": "node .output/server/index.mjs",
+    "test": "node --test lib/test.mjs",
+    "daily": "node --env-file-if-exists=.env lib/manual.mjs",
+    "test:dev": "node lib/smoke.mjs --dev",
+    "test:prod": "node lib/smoke.mjs",
+    "ocr": "node --env-file-if-exists=.env lib/ocr.mjs"
+  }
+}
