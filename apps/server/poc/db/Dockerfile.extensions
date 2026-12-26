@@ -1,0 +1,4 @@
+FROM groonga/pgroonga:4.1.1-debian-17
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends postgresql-17-pgvector=1.0.0-1.pgdg13+1 \
+    && rm -rf /var/lib/apt/lists/*

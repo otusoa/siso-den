@@ -1,0 +1,41 @@
+name: siso-den-db-poc
+
+services:
+  postgres:
+    image: postgres:17.12
+    environment:
+      POSTGRES_DB: siso_poc
+      POSTGRES_USER: siso_poc_admin
+      POSTGRES_PASSWORD: poc_admin_local
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./apps/server/poc/db/init.sql:/docker-entrypoint-initdb.d/10-poc.sql:ro
+      - ./apps/server/poc/db/permissions.sql:/poc/permissions.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "siso_poc_admin", "-d", "siso_poc"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  postgres-extensions:
+    profiles: ["extensions"]
+    build:
+      context: ./apps/server/poc/db
+      dockerfile: Dockerfile.extensions
+    environment:
+      POSTGRES_DB: siso_poc
+      POSTGRES_USER: siso_poc_admin
+      POSTGRES_PASSWORD: poc_admin_local
+    volumes:
+      - postgres-extensions-data:/var/lib/postgresql/data
+      - ./apps/server/poc/db/extensions.sql:/poc/extensions.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "siso_poc_admin", "-d", "siso_poc"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  postgres-data:
+  postgres-extensions-data:

@@ -1,0 +1,31 @@
+import { foreignKey, integer, jsonb, pgSchema, primaryKey, text } from 'drizzle-orm/pg-core'
+import { z } from 'zod'
+
+export const revisionMetadata = z.object({ language: z.literal('ja') })
+const poc = pgSchema('siso_poc')
+
+export const sources = poc.table('sources', {
+  id: integer().primaryKey().generatedAlwaysAsIdentity(),
+  currentVersion: integer('current_version').notNull().default(1),
+})
+
+export const revisions = poc.table('revisions', {
+  sourceId: integer('source_id').notNull().references(() => sources.id, { onDelete: 'restrict' }),
+  version: integer().notNull(),
+  body: text().notNull(),
+  metadata: jsonb().$type<z.infer<typeof revisionMetadata>>().notNull(),
+}, (table) => [
+  primaryKey({ columns: [table.sourceId, table.version] }),
+])
+
+export const citations = poc.table('citations', {
+  id: integer().primaryKey().generatedAlwaysAsIdentity(),
+  sourceId: integer('source_id').notNull(),
+  version: integer().notNull(),
+}, (table) => [
+  foreignKey({
+    name: 'citations_revision_fk',
+    columns: [table.sourceId, table.version],
+    foreignColumns: [revisions.sourceId, revisions.version],
+  }).onDelete('restrict'),
+])

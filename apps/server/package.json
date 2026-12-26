@@ -1,0 +1,21 @@
+{
+  "type": "module",
+  "private": true,
+  "name": "@siso-den/server",
+  "scripts": {
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@siso-den/shared": "workspace:*",
+    "drizzle-orm": "~0.45.4",
+    "nitro": "^3.0.26122300",
+    "pg": "^8.23.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "@types/pg": "^8.23.1",
+    "drizzle-kit": "~0.31.11",
+    "typescript": "~5.9.3"
+  }
+}

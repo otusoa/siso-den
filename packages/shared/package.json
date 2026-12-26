@@ -1,0 +1,9 @@
+{
+  "type": "module",
+  "private": true,
+  "name": "@siso-den/shared",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "zod": "^4.6.7"
+  }
+}

@@ -4,6 +4,54 @@ Node.js 26 と pnpm 12.29.0 を使用。pnpm install 後に pnpm dev で起動�
 開発時に OPENAI_API_KEY がなければ、神理の手引 10コマ目の固定サンプル2件を .data/demo.sqlite に保存する。
 本番データとは独立。デモを初期化する場合は停止してデモ用DBのみを退避する。
 
+## 第1期再設計の基盤PoC
+
+Vue・Vite・Nitro の最小構成を Node.js 24.19.0 と pnpm 12.29.0 で検証しています。
+
+```sh
+pnpm install --frozen-lockfile
+pnpm --filter @siso-den/web dev --host 127.0.0.1
+```
+
+起動ログのURLを開くと、画面が同一オリジンの `/api/health` にアクセスし、接続結果を表示します。
+
+```sh
+pnpm --filter @siso-den/server typecheck
+pnpm --filter @siso-den/web typecheck
+pnpm --filter @siso-den/web build
+pnpm --filter @siso-den/web start
+```
+
+本番成果物は `apps/web/.output/` に生成されます。
+
+### INT-T02 PostgreSQL・Drizzle
+
+リポジトリ直下で実行します。検証用 PostgreSQL 17.12 は `127.0.0.1:55432` に公開され、データは専用 Docker ボリュームに保存されます。
+
+```powershell
+docker compose -f compose.poc.yaml up -d --wait postgres
+pnpm --filter @siso-den/server exec drizzle-kit migrate --config=drizzle.poc.config.ts
+docker compose -f compose.poc.yaml exec -T postgres psql -v ON_ERROR_STOP=1 -U siso_poc_migrator -d siso_poc -f /poc/permissions.sql
+node --test apps/server/poc/db/constraints.test.ts
+```
+
+Nitro の DB 疎通確認は、以下の設定でアプリを起動してから `/api/health/db` にアクセスします。環境変数の設定値はローカル PoC 専用です。
+
+```powershell
+$env:SISO_POC_DATABASE_URL = 'postgresql://siso_poc_app:poc_app_local@127.0.0.1:55432/siso_poc'
+pnpm --filter @siso-den/web dev --host 127.0.0.1
+```
+
+起動したポートに対して `curl.exe -i http://127.0.0.1:5173/api/health/db` を実行すると、接続できるときは `200`、DB に接続できないときは `503` が返ります。環境変数が未設定なら `404` です。
+
+PGroonga と pgvector の共存は別の DB で検証します。
+
+```powershell
+docker compose -f compose.poc.yaml --profile extensions up -d --build --wait postgres-extensions
+docker compose -f compose.poc.yaml exec -T postgres-extensions psql -v ON_ERROR_STOP=1 -U siso_poc_admin -d siso_poc -f /poc/extensions.sql
+docker compose -f compose.poc.yaml --profile extensions stop
+```
+
 ## 自動掲載
 
 .env に OPENAI_API_KEY を設定して再起動する。OPENAI_MODEL で gpt-4.1-mini を変更可能。
