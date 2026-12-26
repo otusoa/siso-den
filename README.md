@@ -52,6 +52,20 @@ docker compose -f compose.poc.yaml exec -T postgres-extensions psql -v ON_ERROR_
 docker compose -f compose.poc.yaml --profile extensions stop
 ```
 
+### INT-T03 DB更新と Job 登録の原子性
+
+INT-T02 の PostgreSQL 起動、アプリ側マイグレーション、DB権限の設定を済ませた状態で実行します。
+
+```powershell
+pnpm --filter @siso-den/server exec graphile-worker -c 'postgresql://siso_poc_migrator:poc_migrator_local@127.0.0.1:55432/siso_poc' --schema-only
+docker compose -f compose.poc.yaml exec -T postgres psql -v ON_ERROR_STOP=1 -U siso_poc_migrator -d siso_poc -f /poc/register-revision-job.sql
+node --test --test-timeout=20000 apps/server/poc/jobs/transaction.test.ts
+```
+
+Drizzle のトランザクションで校訂版を保存し、同じ接続から登録関数を経由して Graphile Worker の `add_job` を呼び出します。登録関数は固定の検証用 Task に、保存済みの版の参照IDだけを渡します。PoC ではキューのスキーマを作成するロールと Worker のロールに `siso_poc_migrator` を使います。
+
+テストは別接続と実際の Worker から、コミット前の不可視性、コミット後の処理、ロールバック、登録失敗、保存失敗、同じ版を起点とする並行更新を確認します。
+
 ## 自動掲載
 
 .env に OPENAI_API_KEY を設定して再起動する。OPENAI_MODEL で gpt-4.1-mini を変更可能。

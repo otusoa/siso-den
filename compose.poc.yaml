@@ -13,6 +13,7 @@ services:
       - postgres-data:/var/lib/postgresql/data
       - ./apps/server/poc/db/init.sql:/docker-entrypoint-initdb.d/10-poc.sql:ro
       - ./apps/server/poc/db/permissions.sql:/poc/permissions.sql:ro
+      - ./apps/server/poc/jobs/register-revision-job.sql:/poc/register-revision-job.sql:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "siso_poc_admin", "-d", "siso_poc"]
       interval: 2s
