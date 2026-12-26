@@ -15,6 +15,13 @@
       "when": 1798314168049,
       "tag": "0001_citations",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798314946532,
+      "tag": "0002_worker_recovery",
+      "breakpoints": true
     }
   ]
 }

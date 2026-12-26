@@ -1,8 +1,14 @@
-import { foreignKey, integer, jsonb, pgSchema, primaryKey, text } from 'drizzle-orm/pg-core'
+import { foreignKey, integer, jsonb, pgSchema, primaryKey, text, uuid } from 'drizzle-orm/pg-core'
 import { z } from 'zod'
 
 export const revisionMetadata = z.object({ language: z.literal('ja') })
 const poc = pgSchema('siso_poc')
+
+export const recoveryRuns = poc.table('recovery_runs', {
+  id: uuid().defaultRandom().primaryKey(),
+  attempt: integer().notNull().default(0),
+  result: text(),
+})
 
 export const sources = poc.table('sources', {
   id: integer().primaryKey().generatedAlwaysAsIdentity(),

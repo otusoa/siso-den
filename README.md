@@ -66,6 +66,22 @@ Drizzle のトランザクションで校訂版を保存し、同じ接続から
 
 テストは別接続と実際の Worker から、コミット前の不可視性、コミット後の処理、ロールバック、登録失敗、保存失敗、同じ版を起点とする並行更新を確認します。
 
+### INT-T04 Worker の再試行・復旧・二重確定防止
+
+INT-T02 の検証用DBを起動し、新しいマイグレーションを適用してから実行します。テストは専用の `graphile_worker_t04` スキーマを使います。
+
+```powershell
+docker compose -f compose.poc.yaml up -d --wait postgres
+pnpm --filter @siso-den/server exec drizzle-kit migrate --config=drizzle.poc.config.ts
+node --test --test-timeout=25000 apps/server/poc/jobs/recovery.test.ts
+```
+
+テストでは通常停止、一時障害後の自動再試行、試行上限、強制終了後の復旧を実際の Worker で確認します。強制終了のケースでは子プロセスの終了を確認してから、その Worker ID を指定して公式の `forceUnlockWorkers` を呼び出します。復旧前後の実行権は検証用の Run に連番で記録し、成果の確定時に最新の実行権と未確定状態を PostgreSQL の同じ更新条件で確認します。
+
+Graphile Worker 0.18.1 の既定設定では、通常停止とタスク完了が重なったときに、成果が保存されても Job のロックが残りました。通常停止のテストでは `completeJobBatchDelay: 0` を指定し、停止後に Job が取り除かれることを確認します。この値は PoC で検証した設定です。
+
+自動でロックが期限切れになるまでの待機、実環境での Worker 死活判定、外部処理の取消と送信結果不明時の扱いは、この PoC の検証範囲外です。
+
 ## 自動掲載
 
 .env に OPENAI_API_KEY を設定して再起動する。OPENAI_MODEL で gpt-4.1-mini を変更可能。
