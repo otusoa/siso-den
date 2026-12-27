@@ -2,7 +2,7 @@
 
 ## 第1期再設計の実装ロードマップ
 
-全体の実装順序・依存関係・垂直スライス計画は [第1期再設計 実装ロードマップ](docs/roadmap-phase1-redesign.md) を参照する。実測記録の正本は [Phase 1 基盤 PoC](docs/phase-1-poc.md) である。
+現在の開発順序と優先順位は [2トラック制の開発ロードマップ](docs/roadmap-development.md) を参照する。初期の垂直スライス計画は [第1期再設計 実装ロードマップ](docs/roadmap-phase1-redesign.md)、実測記録の正本は [Phase 1 基盤 PoC](docs/phase-1-poc.md)。
 
 ## Codexの作業引き継ぎ
 

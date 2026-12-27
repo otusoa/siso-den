@@ -1,0 +1,38 @@
+"""合成PoCの座標・読み順検査を、破損したALTOで確認する。"""
+from pathlib import Path
+import unittest
+
+from lxml import etree
+
+from ocr_alto import convert_bytes, schema_from_files
+from ocr_qa_poc import inspect_alto
+
+
+class StructureTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        schema_dir = Path(__file__).resolve().parents[1] / ".data" / "xsd"
+        cls.schema = schema_from_files(schema_dir / "alto-4-4.xsd", schema_dir / "xlink.xsd")
+        raw = b'<OCRDATASET><PAGE WIDTH="100" HEIGHT="120"><LINE X="20" Y="10" WIDTH="30" HEIGHT="90" ORDER="1" STRING="ocr"/></PAGE></OCRDATASET>'
+        cls.alto, _ = convert_bytes(raw, 1, True, cls.schema)
+
+    def test_coordinates(self):
+        rows = inspect_alto(self.alto, 1, (100, 120), self.schema)
+        self.assertEqual(rows[0][1]["box"], [20, 10, 30, 90])
+        with self.assertRaisesRegex(ValueError, "画像範囲外"):
+            inspect_alto(self.alto.replace(b'VPOS="10"', b'VPOS="50"'), 1, (100, 120), self.schema)
+        with self.assertRaisesRegex(ValueError, "ページ番号"):
+            inspect_alto(self.alto, 2, (100, 120), self.schema)
+
+    def test_reading_order(self):
+        broken = self.alto.replace(b'REF="line_1"', b'REF="line_missing"')
+        with self.assertRaises((etree.DocumentInvalid, ValueError)):
+            inspect_alto(broken, 1, (100, 120), self.schema)
+
+    def test_invalid_xml(self):
+        with self.assertRaises(etree.XMLSyntaxError):
+            inspect_alto(self.alto[:-20], 1, (100, 120), self.schema)
+
+
+if __name__ == "__main__":
+    unittest.main()

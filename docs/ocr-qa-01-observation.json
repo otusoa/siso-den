@@ -1,0 +1,14 @@
+[
+  {"id":"P1-1","status":"clear","evidence":"青枠内は上から山里に春が来る。右のはるは小字。"},
+  {"id":"P1-2","status":"variant","evidence":"川の直後は邊で、OCRの辺と字形が異なる。","reading":"川邊の柳が揺れる"},
+  {"id":"P1-3","status":"clear","evidence":"青枠内に朝の光が差し込むとある。"},
+  {"id":"P1-4","status":"missing","evidence":"にとがの間に雲が見える。","reading":"東の空に雲が出る"},
+  {"id":"P1-5","status":"clear","evidence":"青枠内は石段を静かに上る。付記・石造の小字は枠外。"},
+  {"id":"P1-6","status":"duplicate","evidence":"橋をの後、ったの前に渡は1字だけ見える。","reading":"古い橋を渡った"},
+  {"id":"P2-1","status":"clear","evidence":"青枠内は秋の庭に鳥が来る。"},
+  {"id":"P2-2","status":"substitution","evidence":"白いの直後は巾偏の帆。","reading":"白い帆が見えた"},
+  {"id":"P2-3","status":"clear","evidence":"青枠内は鐘の音が遠く響く。"},
+  {"id":"P2-4","status":"missing","evidence":"からとをの間に月が見える。","reading":"窓から月を眺める"},
+  {"id":"P2-5","status":"clear","evidence":"青枠内は道の先に茶屋がある。"},
+  {"id":"P2-6","status":"duplicate","evidence":"星がの後、るの前に映は1字だけ見える。","reading":"水面に星が映る"}
+]

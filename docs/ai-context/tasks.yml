@@ -50,7 +50,10 @@ tasks:
       - { id: POC-GUIDE, reason: INT-T07の実施条件と証拠要件。 }
       - { id: OCR, reason: OCR品質・縦書き・座標の個別検証条件。 }
       - { id: DB-H, reason: OCR子プロセスの停止・出力制限（QUEUE-09）。 }
-    conditionalDocuments: []
+    conditionalDocuments:
+      - id: DEVELOPMENT-ROADMAP
+        condition: OCR-QA-01との役割分担や現在の着手順を確認する場合。
+        reason: 2トラック制の開発方針。T07の合格条件とOCR品質評価PoCの計画を区別する。
   - id: INT-T08
     title: AIパイプラインのフォールバック・来歴・予算再判定
     requiredDocuments:

@@ -1,6 +1,16 @@
 # 第1期再設計・OCRの引き継ぎ
 
-> **【最新・Codex引き継ぎ 2026-12-27】** 組版・Tiptap校訂エディタ・差分表示を `/ocr-review` へ統合した作業中の引き継ぎは **[handoff-typesetting-ocr-editor.md](handoff-typesetting-ocr-editor.md)** を先に読むこと（未コミット変更・Tiptapと `diff` を残す条件・検証済みと未実行の境界を記載）。
+## 現在の再開地点
+
+当面は[Track A](../roadmap-development.md)のOCR品質評価を優先する。[OCR-QA-01](../ocr-qa-01.md)は[合成史料PoC](../ocr-qa-01-poc.md)で部分確認済み。独立した反復と製品接続の検証が残る。設計正本は[Outlineのロードマップ](https://outline-wiki.pitamai.com/doc/1ai20261227-yS95lsx0ft)、既存INTグループの証拠と残条件は[PoC進捗の照合](../poc-progress-reconciliation.md)。
+
+1. 再開時にHEAD・作業ツリー・Wikiの最新版・`pnpm context:status`を確認する。登録済みPoCを実施する場合は対象IDのManifestを用意する。OCR-QA-01は設計タスクの識別子なので、既存PoCとして登録済みの扱いはしない。
+2. 初回評価PoCは現行OCR成果、合成標本、隔離環境で着手範囲を組み立てる。許可が必要な実史料・外部送信・課金を切り分け、事前に判定条件を確認する。実測は対象ID・環境・入力版・証拠・未確認事項を対応付ける。
+3. Track Bの作業は具体的な回帰・安全上の課題・Track Aの依存に応じて再開する。[組版・校訂UIの引き継ぎ](handoff-typesetting-ocr-editor.md)は該当領域の既存記録として参照し、当時のブランチ・未コミット状態・検証範囲は現行HEADで確かめる。
+
+## 以前の引き継ぎ記録
+
+> **【校訂UIの引き継ぎ 2026-12-27】** 組版・Tiptap校訂エディタ・差分表示を `/ocr-review` へ統合した当時の記録は **[handoff-typesetting-ocr-editor.md](handoff-typesetting-ocr-editor.md)** を参照する。
 
 > 2026-12-27追記: 下記「製品RunとWorkerの接続は未実装」はその後解消した。製品接続前の3点（起点・入力と成果契約・認可／原子性／取消）を利用者が承認し、詳細設計を改訂のうえ機能4の製品API・`ocr:run` Task・`siso.register_ocr_job` を実装し、ローカルでE2E検証済み。現在の手順と残条件は `README.md`「機能4（OCR）の製品APIとWorker」および `docs/phase-1-poc.md`「製品APIへの昇格と追試」を優先して読むこと。
 

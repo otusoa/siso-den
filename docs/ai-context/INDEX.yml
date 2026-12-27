@@ -31,7 +31,13 @@ documents:
     dependsOn: []
     status: active
     kind: parent
-    relations: { references: [AI-GUIDE, ABSTRACT] }
+    relations: { references: [AI-GUIDE, ABSTRACT, DEVELOPMENT-ROADMAP] }
+  - id: DEVELOPMENT-ROADMAP
+    title: 第1期実装ロードマップ・AI研究支援方針（2026年12月27日）
+    url: https://outline-wiki.pitamai.com/doc/1ai20261227-yS95lsx0ft
+    dependsOn: []
+    status: active
+    relations: { references: [RESEARCH, ABSTRACT, INT, OCR, AI-D, AI-F, AI-G, AI-H, AI-I] }
   - id: DOC-GRAPH
     title: 文書関係図・領域別参照索引
     url: https://outline-wiki.pitamai.com/doc/wen-shu-guan-xi-tu-ling-yu-bie-can-zhao-suo-yin-wk5eAZp9p4
