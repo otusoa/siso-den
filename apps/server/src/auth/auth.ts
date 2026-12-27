@@ -69,3 +69,14 @@ export function mayRead(actor: Actor | undefined, visibility: 'member' | 'resear
 export function isOwner(actor: Actor | undefined) {
   return roleSchema.safeParse(actor?.role).data === 'owner' && !actor?.stopped
 }
+
+// OCR実行要求の権限（詳細設計 §2: researcher/owner かつ閲覧権限あり）。APIとWorker再評価で共用する。
+export function canRequestOcr(actor: Actor | undefined, visibility: 'member' | 'researcher' | 'owner') {
+  const parsed = roleSchema.safeParse(actor?.role)
+  return mayRead(actor, visibility) && parsed.success && (parsed.data === 'owner' || parsed.data === 'researcher')
+}
+
+// OCR Runの取消権限（詳細設計 §3.4: 作成者本人または owner、かつ閲覧権限あり）
+export function canCancelRun(actor: Actor | undefined, createdBy: string, visibility: 'member' | 'researcher' | 'owner') {
+  return mayRead(actor, visibility) && (isOwner(actor) || actor?.id === createdBy)
+}

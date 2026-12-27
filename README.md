@@ -4,6 +4,27 @@ Node.js 24.x と pnpm 12.29.0 を使用します。リポジトリ直下で `pnp
 
 史料閲覧には、ローカルの PostgreSQL と認証の設定が必要です。リポジトリ直下の `.env` に `SISO_DATABASE_URL`（アプリ用ロール）、`SISO_AUTH_ORIGIN=http://127.0.0.1:5173`、32文字以上の `SISO_AUTH_SECRET` を設定してください。空のDBで起動する場合は、マイグレーションと権限を適用した上で `SISO_INITIAL_OWNER_USERNAME` と15文字以上の `SISO_INITIAL_OWNER_PASSWORD` も設定します。原典ファイルの保存・配信には `SISO_STORAGE_ROOT` を設定します。
 
+## 機能4（OCR）の製品APIとWorker
+
+詳細設計（`docs/design/vertical-slice-detailed-design.md` §3.4・§4）に基づき、OCRの手動Run作成・取得・取消APIと Graphile Worker の `ocr:run` Task を実装しています。外部AI送信や課金は行わず、原典はローカルのNDLOCR-Liteだけに入力します。
+
+- API
+  - `POST /api/sources/:id/runs`: `{ kind: "ocr", inputVersion, originalFileId, pageFrom?, pageTo? }`（researcher/owner かつ当該史料を閲覧可能）。`pageFrom`/`pageTo` はPDFで両方セットで指定し、省略時は全ページ、画像では省略または `1` を指定します。Run作成とJob登録は同一トランザクションで、`siso.register_ocr_job`（SECURITY DEFINER）経由でのみ `add_job` を呼びます。
+  - `GET /api/runs/:id`: Runと試行（attempts）の要約を返します。
+  - `POST /api/runs/:id/cancel`: Run作成者本人またはowner（かつ閲覧可能）が取消できます。`pending`/`running` のみ `cancelled` になり、既に `cancelled` なら冪等、他の終端状態なら409です。
+  - `GET /api/sources/:id/artifacts?version=&kind=`: 未採用の成果（`ocr_raw` 生出力XML・`ocr_alto` ALTO 4.4）を閲覧権限の範囲で返します。採用API（機能5）は未実装です。
+- 事前準備
+  1. OCR用Python（NDLOCR-Lite 2.0.0・`lxml`・`pypdfium2` を含む環境。既存の検証環境は `.data/ocr-env`）を用意します。既定では `.data/ocr-env` を探し、無ければ `SISO_OCR_PYTHON` の指定が必要です。
+  2. 固定版ALTO 4.4 XSDとXLink XSDを `pnpm xsd:fetch` で取得します（SHA-256が固定値と一致したものだけを `.data/xsd/` に保存します）。
+  3. DBに対してDrizzleマイグレーション（`0000`・`0001`）と `apps/server/src/db/permissions.sql` を適用します。Workerの初回起動（`SISO_WORKER_APPLY_MIGRATIONS` 未指定）が Graphile のスキーマ作成と `apps/server/src/db/register-ocr-job.sql` を適用します。自動適用しない場合は、Graphileスキーマ作成後に `register-ocr-job.sql` を適用してから `SISO_WORKER_APPLY_MIGRATIONS=false` で起動します。
+- 起動: リポジトリ直下で `pnpm worker:ocr`（`.env` を自動読込）を実行します。開発サーバー（`pnpm dev`）とは別プロセスです。
+- Worker/OCRの環境変数
+  - `SISO_WORKER_DATABASE_URL`: Graphile Worker本体の接続URL（未指定時は `SISO_DATABASE_URL`）。Graphileスキーマへの権限が必要です。運用でのWorker専用DBロール分離（AUTH-15/16）は未確定です。
+  - `SISO_WORKER_TASK_DATABASE_URL`: Task内の業務SQL接続URL（未指定時は `SISO_WORKER_DATABASE_URL` → `SISO_DATABASE_URL`）。`siso_app` など最小権限ロールを指定でき、`runs` や `auth_user` の必要権限で動作することを確認済みです。
+  - `SISO_WORKER_CONCURRENCY`（既定1）、`SISO_WORKER_SCHEMA`（既定 `graphile_worker`）。
+  - `SISO_OCR_PYTHON`（OCR用pythonのパス）、`SISO_OCR_DEVICE`（`auto`/`cpu`/`cuda`、既定 `auto`。`cuda` は `lib/ocr_worker.py` を `-P` 付きで実行しCUDAを必須とする）、`SISO_ALTO_XSD`・`SISO_XLINK_XSD`（既定 `.data/xsd/`）、`SISO_OCR_PAGE_TIMEOUT_MS`（ページ当たりのタイムアウト目安・既定180000ms。バッチ処理の制限時間は対象ページ数×この値）。
+- 取消と停止の扱い: 利用者の取消は `runs.status` を `cancelled` にしたうえで子プロセスツリーへ停止信号を伝え、成果は作りません（LinuxはプロセスグループへSIGTERM→SIGKILL、Windowsは `taskkill /T /F`）。一方、Worker停止（SIGTERM等）による中断では Run を `cancelled` にせず、Graphile Worker の再試行に委譲します。
+
 ## 第1期再設計の基盤PoC
 
 Vue・Vite・Nitro の最小構成を Node.js 24.19.0 と pnpm 12.29.0 で検証しています。

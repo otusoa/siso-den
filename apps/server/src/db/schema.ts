@@ -65,13 +65,17 @@ export const budgets = siso.table('budgets', {
 
 export const runStatus = ['pending', 'running', 'awaiting_review', 'succeeded', 'failed', 'unknown', 'cancelled'] as const
 export const runKind = ['ocr', 'translate', 'terminology'] as const
-export const artifactKind = ['ocr_raw', 'ocr_confirmed', 'translation', 'terminology'] as const
+export const artifactKind = ['ocr_raw', 'ocr_alto', 'ocr_confirmed', 'translation', 'terminology'] as const
 
 export const runs = siso.table('runs', {
   id: uuid().defaultRandom().primaryKey(),
   kind: text().notNull(),
   sourceId: integer('source_id').notNull().references(() => sources.id, { onDelete: 'restrict' }),
   inputVersion: integer('input_version').notNull(),
+  // OCRの入力原典を版とともに固定する（詳細設計 §1.3）
+  originalFileId: uuid('original_file_id').references(() => originalFiles.id, { onDelete: 'restrict' }),
+  pageFrom: integer('page_from'),
+  pageTo: integer('page_to'),
   status: text().notNull().default('pending'),
   budgetId: uuid('budget_id').references(() => budgets.id, { onDelete: 'restrict' }),
   result: text(),

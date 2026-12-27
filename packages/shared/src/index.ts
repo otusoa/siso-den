@@ -58,3 +58,72 @@ export const apiErrorSchema = z.object({
   error: z.object({ code: z.string(), message: z.string() }),
 })
 export type ApiError = z.infer<typeof apiErrorSchema>
+
+// ---- 垂直スライス契約（詳細設計 §3.4・機能4 OCR） ----
+
+export const runStatusSchema = z.enum([
+  'pending', 'running', 'awaiting_review', 'succeeded', 'failed', 'unknown', 'cancelled',
+])
+export type RunStatus = z.infer<typeof runStatusSchema>
+
+// POST /api/sources/:id/runs（OCRの手動起点。ページ範囲は両方指定か両方省略）
+export const createOcrRunRequestSchema = z.object({
+  kind: z.literal('ocr'),
+  inputVersion: z.number().int().positive(),
+  originalFileId: z.uuid(),
+  pageFrom: z.number().int().min(1).optional(),
+  pageTo: z.number().int().min(1).optional(),
+}).strict().refine(
+  (value) => (value.pageFrom === undefined) === (value.pageTo === undefined)
+    && (value.pageFrom === undefined || value.pageTo === undefined || value.pageFrom <= value.pageTo),
+  { message: 'pageFrom と pageTo はセットで指定し、pageFrom <= pageTo とします' },
+)
+export type CreateOcrRunRequest = z.infer<typeof createOcrRunRequestSchema>
+
+export const runDtoSchema = z.object({
+  id: z.uuid(),
+  kind: z.string(),
+  sourceId: z.number().int(),
+  inputVersion: z.number().int(),
+  originalFileId: z.uuid().nullable(),
+  pageFrom: z.number().int().nullable(),
+  pageTo: z.number().int().nullable(),
+  status: runStatusSchema,
+  createdBy: z.string(),
+  createdAt: z.string(),
+  finalizedAt: z.string().nullable(),
+})
+export type RunDto = z.infer<typeof runDtoSchema>
+
+export const runAttemptDtoSchema = z.object({
+  id: z.uuid(),
+  seq: z.number().int(),
+  provider: z.string(),
+  outcome: z.string(),
+  result: z.string().nullable(),
+  createdAt: z.string(),
+})
+export type RunAttemptDto = z.infer<typeof runAttemptDtoSchema>
+
+export const runDetailDtoSchema = runDtoSchema.extend({
+  attempts: z.array(runAttemptDtoSchema),
+})
+export type RunDetailDto = z.infer<typeof runDetailDtoSchema>
+
+export const artifactKindSchema = z.enum([
+  'ocr_raw', 'ocr_alto', 'ocr_confirmed', 'translation', 'terminology',
+])
+export const artifactDtoSchema = z.object({
+  id: z.uuid(),
+  runId: z.uuid().nullable(),
+  sourceId: z.number().int(),
+  outputVersion: z.number().int(),
+  seq: z.number().int(),
+  kind: z.string(),
+  body: z.record(z.string(), z.unknown()),
+  adopted: z.boolean(),
+  createdAt: z.string(),
+})
+export type ArtifactDto = z.infer<typeof artifactDtoSchema>
+
+export const listArtifactsDtoSchema = z.object({ artifacts: z.array(artifactDtoSchema) })

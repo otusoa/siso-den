@@ -1,5 +1,7 @@
 # 第1期再設計・OCRの引き継ぎ
 
+> 2026-12-27追記: 下記「製品RunとWorkerの接続は未実装」はその後解消した。製品接続前の3点（起点・入力と成果契約・認可／原子性／取消）を利用者が承認し、詳細設計を改訂のうえ機能4の製品API・`ocr:run` Task・`siso.register_ocr_job` を実装し、ローカルでE2E検証済み。現在の手順と残条件は `README.md`「機能4（OCR）の製品APIとWorker」および `docs/phase-1-poc.md`「製品APIへの昇格と追試」を優先して読むこと。
+
 対象は `refactor/siso-den` の `e845ab0`（実OCRとWorker停止の結合検証）時点。機能1〜3の製品APIと最小閲覧画面を実装済み。機能4のOCRは `INT-T07` と `QUEUE-09` のPoCまで進み、製品RunとWorkerの接続は未実装。
 
 ## 再開時に読むもの

@@ -64,6 +64,9 @@ CREATE TABLE siso.runs (
   kind          text NOT NULL,          -- 'ocr' | 'translate' | 'terminology'
   source_id     integer NOT NULL REFERENCES siso.sources(id),
   input_version integer NOT NULL,       -- 入力版固定（INT-C）
+  original_file_id uuid REFERENCES siso.original_files(id),  -- kind='ocr' では必須（入力原典を固定）
+  page_from     integer,                -- PDF等のページ範囲（1始まり・両端含む）。単一画像や指定なしはNULL
+  page_to       integer,
   status        text NOT NULL DEFAULT 'pending',
   -- status: pending | running | awaiting_review | succeeded | failed | unknown | cancelled
   budget_id     uuid REFERENCES siso.budgets(id),   -- AI種のみ。OCRはNULL
@@ -90,7 +93,7 @@ CREATE TABLE siso.artifacts (
   id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   run_id        uuid REFERENCES siso.runs(id),      -- 採用確定後も来歴として保持
   source_id     integer NOT NULL REFERENCES siso.sources(id),
-  output_version integer NOT NULL,     -- 成果を書き込む版（旧成果非上書き: T09実績）
+  output_version integer NOT NULL,     -- 成果の基準版（OCRでは input_version と一致。旧成果非上書き: T09実績）
   seq           integer NOT NULL,       -- 版別通番
   kind          text NOT NULL,          -- 'ocr_raw' | 'ocr_confirmed' | 'translation' | 'terminology'
   body          jsonb NOT NULL,         -- 種別ごとの構造化成果物
@@ -101,6 +104,8 @@ CREATE TABLE siso.artifacts (
 ```
 
 - `body` を text→jsonb に変更: OCR座標・訳文・用語解説を種別ごとに構造化保存するため。スキーマ定義は `packages/shared` のZod契約（第3節）と1対1。
+- OCR成果は2種類を別Artifactとする（OCR-A）: `kind='ocr_raw'` にNDLOCR生出力、`kind='ocr_alto'` にALTO 4.4正本。`body` は共通来歴（エンジン版・モデルSHA-256・`device`・入力原典IDとSHA-256）に加え、ページごとの `pages: [{ page, xml, sha256, ... }]` 配列を持つ（1 Run が複数ページを処理しても1組の `ocr_raw`/`ocr_alto` に収め、`output_version` は `input_version` とする）。`ocr_alto` の各要素にはさらに `width`・`height`（座標基準の画像ピクセル寸法）・`renderScale`（PDFからの描画倍率）・`vertical`・`baseDirection`・`lineCount`・`text` を保持する。ALTOの `kind` を `artifactKind` へ `'ocr_alto'` として追加済み。版別通番 `seq` の採番は同一入力版に対するトランザクションアドバイザリロックで直列化する。
+- Run の入力参照: OCR Run は `original_file_id` を必須とし、その原典が `source_id`・`version = input_version` に属することをアプリと同一トランザクション内で検証する。`page_from`/`page_to` はPDFの対象ページを固定する（1以上、`page_from ≤ page_to`）。
 
 ### 1.4 予算（0007より昇格）
 
@@ -148,15 +153,17 @@ CREATE TABLE siso.citations (
 | 原文（source_revisions.body）閲覧 | 同上 | 同上 | 全て | 確定版のみ。未採用artifactは出さない |
 | 史料登録・原典アップロード | ✗ | ✗ | ○ | 新版作成を含む |
 | 版確定（校訂本文の採用） | ✗ | ○ | ○ | 採用は版別確認と別事象 |
-| OCR実行要求 | ✗ | ○ | ○ | 実行時再評価（下記） |
+| OCR実行要求 | ✗ | ○（当該史料を閲覧可能な場合のみ） | ○ | 閲覧権限＋実行時再評価（下記） |
 | AI翻訳・用語解説実行要求 | ✗ | ○ | ○ | 送信直前再評価+予算原子予約 |
 | artifact確認（人間校訂UI） | ✗ | ○ | ○ | 自らのRunに限らない（研究上の確認は横断可） |
 | 招待発行・ユーザー管理 | ✗ | ✗ | ○ | 0004実績のinvite |
 | 予算設定・変更 | ✗ | ✗ | ○ | AI-I |
 
 Worker実行時再評価（INT-D「Job登録時の権限を永久に信用しない」）:
-- 各TaskはJobペイロードの権限を信用せず、`runs.created_by` の主体と `sources.visibility` を実行時にDBから再取得して判定。
-- 判定不能・権限喪失時はFail-Closed（Runをfailed、成果物を作らない）。
+- 各TaskはJobペイロードの権限を信用せず、`runs.created_by` の主体と `sources.visibility` を実行時にDBから再取得して判定。判定条件は要求時と同じ「ロールが researcher/owner、かつ `stopped` ではなく、当該 `visibility` を閲覧可能」。
+- 開始時は Run を条件付きで `pending → running` に遷移させ、上記を再評価する。
+- 成果確定前の再評価は、同一トランザクション内で **Run行を `FOR UPDATE`・主体の `auth_user` 行を `FOR SHARE`** でロックして実施する（T06実績 `completeRun` の再利用）。通れば成果物INSERTと Run の `succeeded` 更新を同一トランザクションでコミットする。
+- 判定不能・権限喪失時はFail-Closed（Runを `failed`＝理由コード付き、成果物を作らない）。利用者の取消による `cancelled` とは区別する。
 
 ## 3. API / DTO契約（`packages/shared`・Zod）
 
@@ -190,13 +197,21 @@ listSourcesDto       = { sources: sourceDto[] }   // 可視範囲のみ
 ### 3.4 OCR（機能4）
 
 ```ts
-// POST /api/sources/:id/runs  { kind: 'ocr', inputVersion: number }
-runDto = { id: uuid, kind, sourceId, inputVersion, status, createdBy, createdAt }
+// POST /api/sources/:id/runs  手動起点（researcher/owner かつ閲覧可）
+// { kind: 'ocr', inputVersion: number, originalFileId: uuid, pageFrom?: number, pageTo?: number }
+// originalFileId は inputVersion 版に属する必要がある。ページ範囲を省略した場合はその原典の全ページ。
+runDto = { id: uuid, kind, sourceId, inputVersion, originalFileId: uuid|null, pageFrom: number|null, pageTo: number|null, status, createdBy, createdAt }
 // GET /api/runs/:id → runDto + attempts の要約（成果物本体は別）
+// POST /api/runs/:id/cancel → 取消（Run作成者本人または owner、かつ閲覧可）。下記の取消条件を参照
 // GET /api/sources/:id/artifacts?version=&kind= → artifactDto[]（未採用含む・認可付き）
 artifactDto          = { id, runId, sourceId, outputVersion, seq, kind, body: JsonObject, adopted, createdAt }
-// POST /api/artifacts/:id/adopt  → 版別確認→採用を別事象化（AI-G7）。採用時に版本文を更新する原子トランザクション
+// POST /api/artifacts/:id/adopt  → 版別確認→採用を別事象化（AI-G7）。採用時に新版を作成し current_version を進める原子トランザクション
 ```
+
+- `pageFrom`/`pageTo` は 1以上かつ `pageFrom ≤ pageTo` とし、原典のページ数（画像なら1ページ）の範囲内にあることをサーバーで検証する。範囲外やページを持たない原典への指定は 400/422 を返し Run を作らない。
+- Run 作成と Job 登録は同一トランザクション。Job は `add_job` を直接呼ばず、SECURITY DEFINER 関数 `siso.register_ocr_job(p_run_id uuid)` 経由で `graphile_worker.add_job('ocr:run', jsonb_build_object('runId', p_run_id), job_key => 'ocr:' || p_run_id::text)` を実行する（T03実績: アプリ用DBロールの直接 `add_job` 拒否を維持）。関数の EXECUTE 権限は `siso_app` にのみ付与し（PUBLIC から REVOKE）、`permissions.sql` を更新する。Worker 用 DB ロールには `siso.runs`・`attempts`・`artifacts`・`original_files`・`auth_user`・`source_revisions`・`sources` への必要最小限の SELECT/INSERT/UPDATE 権限を別途付与する。Task ペイロードは `{ runId }` のみ。
+- 取消（`POST /api/runs/:id/cancel`）: 条件付き更新 `UPDATE siso.runs SET status='cancelled', finalized_at=now() WHERE id=$1 AND status IN ('pending','running')` を適用する。既に `cancelled` ならそのまま返し、他の終端状態（`succeeded`/`failed`/`unknown`）なら `409` を返す。Worker の実行中 Task は取消を検知するか、成果確定トランザクションの条件（Run が `running`）に弾かれて成果を作らない。
+- 成果確定: 正常終了時に限り、`artifacts`（`ocr_raw`・`ocr_alto` 各1件、`adopted=false`）作成と Run の `succeeded` 更新を同一トランザクションで行う。失敗・取消・権限喪失時は Artifact を作成しない。
 
 ### 3.5 AI翻訳・用語解説（機能6・モック結線）
 
@@ -212,12 +227,13 @@ apiError = { error: { code: string, message: string } }   // 機密情報を含�
 
 | Task名 | 起点トリガ | 後続Job登録 | 備考 |
 | --- | --- | --- | --- |
-| `ocr:run` | 原典確定時にRun作成と同一トランザクションでadd_job（T03実績） | なし | `lib/ocr.py`（NDLOCR-Lite）を子プロセス実行。QUEUE-09（子プロセス停止）はこの実装時に必須検証 |
+| `ocr:run` | 研究者・オーナーによる `POST /api/sources/:id/runs` の手動要求（原典確定時の自動登録は行わない）。Run作成と同一トランザクションで `siso.register_ocr_job` 経由 add_job | なし | NDLOCR-Lite（`lib/ocr_worker.py` 系）を子プロセス実行。QUEUE-09（子プロセス停止）はこの実装時に必須検証 |
 | `ai:run` | translate/terminology Run作成時（同上） | なし | 共通AI実行入口を経由。送信直前再評価・予算原子予約を入口内で実施 |
 | `index:rebuild` | （後続・検索機能時） | なし | 本スライスでは未実装 |
 
-- Taskペイロードは `{ runId }` のみ（INT-E）。主体・版はRun記録から取得。
-- 再試行はWorker委譲。試行ごとに `attempts` へ1行。外部結果不明（outcome=unknown）は無条件再試行禁止（INT-C）— unknownはRunを `unknown` 状態で確定し人間判断待ち。
+- Taskペイロードは `{ runId }` のみ（INT-E）。主体・版・入力原典はRun記録から取得。
+- 再試行はWorker委譲。試行ごとに `attempts` へ1行。外部結果不明（outcome=unknown）は無条件再試行禁止（INT-C）— unknownはRunを `unknown` 状態で確定し人間判断待ち。OCRでは「プロセス終了後に生出力・ALTOの完全性を検証できない場合」を unknown とし、入力不備・権限喪失などの永続的エラーは failed で再試行しない。
+- **Worker停止（SIGTERM等による `abortSignal` 中断）と利用者の取消を区別する**。Worker停止由来の中断では Run を `cancelled` にせず `cancelled` 更新も成果確定も行わず、Graphile Worker のジョブ残存・再試行に委譲する（INT-T04のgraceful shutdown実績と整合）。`cancelled` にするのは利用者の取消要求だけとする。
 - Run状態確定（成功/失敗）と成果物採用は別事象。Job終了＝研究成果確定としない。
 
 ## 5. 状態遷移
@@ -229,24 +245,26 @@ pending → running → succeeded
                   → failed
                   → unknown      （外部結果不明。無条件再試行禁止、人間判断待ち）
 running → awaiting_review → succeeded   （機能5: 校訂UIでの確認を挟む場合）
-pending/running → cancelled            （実行取消・QUEUE-07は実装時に検証）
+pending/running → cancelled            （利用者の取消要求のみ・QUEUE-07は実装時に検証）
 ```
 
 - 遷移はいずれも単調（後退不可）。`finalized_at` は succeeded/failed/unknown/cancelled に設定。
+- Worker停止等の協調的中断は `cancelled` 遷移の対象外とする。
 
 ### 5.2 版（source_revisions / sources.current_version）
 
 - 新版作成: トランザクション内で `version = current_version + 1` の版を挿入し `current_version` を更新（T03実績の原子更新）。
-- 旧版・旧成果物は非上書き・非削除。
-- artifact採用 → 対象版の `body`/`metadata` を更新（同一版内の本文確定。探用は版別通番と `adopted` で来歴保持）。
+- 旧版・旧成果物は非上書き・非削除（INT-B、AI-G6/G7）。
+- artifact採用 → 採用する確定本文（`ocr_alto` から生成した本文）を本文とする **新版（`version = current_version + 1`）を挿入して `current_version` を更新**し、対象 artifact の `adopted` を `true` にする（同一トランザクション）。既存版の `source_revisions.body` は上書きしない。採用しても旧版への確認状態は自動継承しない（AI-G7）。
 
 ### 5.3 artifact
 
 `生成(adopted=false) → 採用(adopted=true)` のみ。取消・再採用は新版で行う（T09実績）。
 
-## 6. 承認依頼項目
+## 6. 承認の状況と残項目
 
-1. 本詳細設計（第1〜5節）の承認
-2. 併せて、ロードマップ第0節の「製品機能主導」方針のWiki（PoC総合ガイド）への記録と承認（flowchartとの差異の明記）
+1. 本詳細設計（第1〜5節）は利用者がチャットで明示承認済み（タイトルの「Wiki承認待ち」表記は、Wikiへの起案登録・承認記録が未実施であることに対応する。Wiki登録は別途行う）。
+2. 機能4（OCR）の起点・入力と成果契約・認可／原子性／取消については、2026-12-27の設計照合で以下を利用者が承認した: 手動起点のみ（§4自動登録なし）／入力は `originalFileId`＋ページ範囲／成果は `ocr_raw` と `ocr_alto` の別Artifact・`body` にXMLと来歴／採用時は新版作成／実行要求は閲覧権限＋researcher/owner・再評価は既存のT06方式を再利用／`siso.register_ocr_job` 経由の原子登録／`POST /api/runs/:id/cancel` による取消。
+3. ロードマップ第0節の「製品機能主導」方針のWiki（PoC総合ガイド）への記録は別途対応とする。
 
-承認後のタスク1: 機能1・2（史料登録・原典保存の製品API実装）。
+承認後の実施状況: 機能1・2の製品APIは実装・検証済み。現在は機能4（OCRの製品APIとWorker接続）を実施する。
