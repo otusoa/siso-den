@@ -25,6 +25,19 @@ Node.js 24.x と pnpm 12.29.0 を使用します。リポジトリ直下で `pnp
   - `SISO_OCR_PYTHON`（OCR用pythonのパス）、`SISO_OCR_DEVICE`（`auto`/`cpu`/`cuda`、既定 `auto`。`cuda` は `lib/ocr_worker.py` を `-P` 付きで実行しCUDAを必須とする）、`SISO_ALTO_XSD`・`SISO_XLINK_XSD`（既定 `.data/xsd/`）、`SISO_OCR_PAGE_TIMEOUT_MS`（ページ当たりのタイムアウト目安・既定180000ms。バッチ処理の制限時間は対象ページ数×この値）。
 - 取消と停止の扱い: 利用者の取消は `runs.status` を `cancelled` にしたうえで子プロセスツリーへ停止信号を伝え、成果は作りません（LinuxはプロセスグループへSIGTERM→SIGKILL、Windowsは `taskkill /T /F`）。一方、Worker停止（SIGTERM等）による中断では Run を `cancelled` にせず、Graphile Worker の再試行に委譲します。
 
+## 機能5（OCR成果物の確認・校訂・正式採用）
+
+設計は詳細設計の §3.7 と機能5詳細設計（`docs/design/feature-5-detailed-design.md`、Wiki: https://outline-wiki.pitamai.com/doc/5ocr-3qoWI0NT6H ）に従います。
+
+- 原典（`ocr_raw`）とALTO正本（`ocr_alto`）の内容は変更しません。DBロール `siso_app` の `artifacts` UPDATE権限も `adopted` 列のみに制限しています。
+- 校訂は「保存する」操作のたびに新しい `kind='ocr_revised'` の Artifact（`origin='human'`・`run_id=NULL`・`parent_artifact_id`・`edited_by`）を全文スナップショットとして INSERT します。過去の校訂版やOCR成果は上書きされず、保存本文に NFC/NFKC や改行・空白の正規化は行いません。
+- 1つの基礎 `ocr_alto` に対する校訂の系列は1本（`editorial_series` が最新の校訂版IDを保持）で、同時編集は `baseVersionId` 不一致を409（`REVISION_CONFLICT`）で拒否し、自動マージしません。
+- 正式採用（`POST /api/artifacts/:id/adopt`）は既存の版を上書きせず、`source_revisions` に新版（`version+1`）を作成して `current_version` を進め、採用履歴 `artifact_adoptions`（`artifact_id UNIQUE`）と対象校訂版の `adopted=true` を同一トランザクションで確定します。同じ校訂版の二重採用は409（`ALREADY_ADOPTED`）、版の進行と競合した場合は409（`VERSION_CONFLICT`）です。
+- API: `GET /api/sources/:id/artifacts`（一覧・要約拡張）、`GET /api/artifacts/:id`（詳細と系列の履歴）、`POST /api/artifacts/:id/revisions`（校訂保存）、`POST /api/artifacts/:id/adopt`（正式採用）、`GET /api/sources/:id/originals/:fileId/preview?page=<N>`（PDFページのPNG描画・画像原典のPNG/JPEG/WebP配信。配信前にSHA-256を検証し `private, no-store`）。閲覧は史料の `visibility` に従い、校訂保存と採用は researcher/owner かつ閲覧可能な場合のみ（サーバー側で実施）。APIのJSONには編者・採用者の内部IDやユーザー名を出さず、`origin`・日時・`adopted`・`isOwn` を返します。
+- 画面: 既存の `/sources`（史料を読む）画面の「OCR結果の確認・校訂」リンクから `/ocr-review?id=<史料ID>` に入ります（サイドバーには追加しません）。原典画像・OCR基礎結果・生XML/ALTOの切り替え表示、編集欄、2件比較、履歴からの参照、採用の確認パネルを備えています。トースト通知は使わず、保存・採用の状態を操作箇所の近くに表示します。
+- **マイグレーション適用時の注意**: 既存DBに `0002` のマイグレーション（`artifacts` の3列追加・`editorial_series`・`artifact_adoptions` 作成）を適用したら、**必ず `apps/server/src/db/permissions.sql` を再適用**してください（`artifacts` の全体UPDATE権限のREVOKEと新規テーブルのGRANTが含まれます）。
+- 製品E2Eスクリプトはリポジトリ直下の `test/` ディレクトリにまとめています（実行方法と前提は `test/README.md` を参照）。
+
 ## 第1期再設計の基盤PoC
 
 Vue・Vite・Nitro の最小構成を Node.js 24.19.0 と pnpm 12.29.0 で検証しています。

@@ -2,10 +2,11 @@ import { and, eq } from 'drizzle-orm'
 import { defineHandler } from 'nitro'
 import { artifactKindSchema, listArtifactsDtoSchema } from '@siso-den/shared'
 import { authorizeSourceReader, readError, revisionNumber, sourceNotFound } from '../../../auth/source-reader'
-import { artifacts, sources } from '../../../db/schema'
+import { artifacts, editorialSeries, runs, sources } from '../../../db/schema'
+import { toArtifactDto } from '../../../editorial/dto'
 import { jsonResponse } from '../../../runs/dto'
 
-// 機能4: OCR成果の一覧 GET /api/sources/:id/artifacts?version=&kind=（未採用含む・閲覧認可付き）
+// 機能4・5: 成果一覧 GET /api/sources/:id/artifacts?version=&kind=（未採用・校訂含む・閲覧認可付き）
 export default defineHandler(async (event) => {
   const reader = await authorizeSourceReader(event.req)
   if (reader instanceof Response) return reader
@@ -25,21 +26,33 @@ export default defineHandler(async (event) => {
   if (version !== undefined) conditions.push(eq(artifacts.outputVersion, version))
   if (kindParsed?.data) conditions.push(eq(artifacts.kind, kindParsed.data))
 
-  const rows = await reader.db.select({ artifact: artifacts }).from(artifacts)
-    .innerJoin(sources, eq(sources.id, artifacts.sourceId))
-    .where(and(...conditions)).orderBy(artifacts.outputVersion, artifacts.seq)
+  const [rows, seriesRows] = await Promise.all([
+    reader.db.select({ artifact: artifacts, run: runs }).from(artifacts)
+      .innerJoin(sources, eq(sources.id, artifacts.sourceId))
+      .leftJoin(runs, eq(runs.id, artifacts.runId))
+      .where(and(...conditions)).orderBy(artifacts.outputVersion, artifacts.seq),
+    reader.db.select().from(editorialSeries).where(eq(editorialSeries.sourceId, sourceId)),
+  ])
+  const headByBase = new Map(seriesRows.map((s) => [s.sourceArtifactId, s.currentArtifactId]))
+  const baseById = new Map(rows.map(({ artifact }) => [artifact.id, artifact]))
+  const viewerId = reader.actor?.id ?? ''
+
   const dto = listArtifactsDtoSchema.parse({
-    artifacts: rows.map(({ artifact: row }) => ({
-      id: row.id,
-      runId: row.runId,
-      sourceId: row.sourceId,
-      outputVersion: row.outputVersion,
-      seq: row.seq,
-      kind: row.kind,
-      body: row.body as Record<string, unknown>,
-      adopted: row.adopted,
-      createdAt: row.createdAt.toISOString(),
-    })),
+    artifacts: rows.map(({ artifact: row, run }) => {
+      const body = row.body as Record<string, unknown>
+      const baseId = typeof body.baseArtifactId === 'string' ? body.baseArtifactId : row.id
+      const baseRow = baseById.get(baseId)
+      const baseBody = (baseRow?.body ?? {}) as Record<string, unknown>
+      return toArtifactDto(row, viewerId, {
+        headArtifactId: headByBase.get(baseId) ?? null,
+        inputVersion: run?.inputVersion ?? row.outputVersion,
+        originalFileId: run?.originalFileId ?? (typeof body.inputOriginalFileId === 'string' ? body.inputOriginalFileId : null),
+        pageFrom: run?.pageFrom ?? null,
+        pageTo: run?.pageTo ?? null,
+        engineVersion: (typeof body.engineVersion === 'string' ? body.engineVersion : null)
+          ?? (typeof baseBody.engineVersion === 'string' ? baseBody.engineVersion : null),
+      })
+    }),
   })
   return jsonResponse(dto)
 })

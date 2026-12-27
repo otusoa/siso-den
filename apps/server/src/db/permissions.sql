@@ -4,7 +4,13 @@ GRANT SELECT, INSERT ON siso.sources TO siso_app;
 GRANT UPDATE (current_version, updated_at) ON siso.sources TO siso_app;
 GRANT SELECT, INSERT ON siso.source_revisions, siso.citations TO siso_app;
 GRANT SELECT, INSERT ON siso.original_files TO siso_app;
-GRANT SELECT, INSERT, UPDATE ON siso.runs, siso.attempts, siso.artifacts, siso.budgets TO siso_app;
+GRANT SELECT, INSERT, UPDATE ON siso.runs, siso.attempts, siso.budgets TO siso_app;
+-- 成果物は本文を不変とし、UPDATE は採用フラグ adopted のみに限定する（DB-F/DB-I・機能5）
+REVOKE UPDATE ON siso.artifacts FROM siso_app;
+GRANT SELECT, INSERT ON siso.artifacts TO siso_app;
+GRANT UPDATE (adopted) ON siso.artifacts TO siso_app;
+GRANT SELECT, INSERT, UPDATE ON siso.editorial_series TO siso_app;
+GRANT SELECT, INSERT ON siso.artifact_adoptions TO siso_app;
 -- ジョブ登録関数の EXECUTE 権限は register-ocr-job.sql に含める（graphile_worker スキーマ作成後に適用）
 GRANT SELECT, INSERT, UPDATE ON siso.auth_user, siso.auth_invite TO siso_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON siso.auth_session, siso.auth_verification TO siso_app;

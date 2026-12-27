@@ -25,7 +25,10 @@ export async function authorizeSourceReader(request: Request) {
   const db = getDatabase()
   if (!auth || !db) return readError('NOT_CONFIGURED', 'サーバー設定が不足しています', 503)
   const session = await auth.api.getSession({ headers: request.headers })
-  const visible = sourceVisibilitySchema.options.filter((visibility) => mayRead(session?.user, visibility))
+  const actor = session?.user
+    ? { id: session.user.id, role: session.user.role, stopped: session.user.stopped }
+    : undefined
+  const visible = sourceVisibilitySchema.options.filter((visibility) => mayRead(actor, visibility))
   if (!visible.length) return readError('UNAUTHENTICATED', '有効なセッションが必要です', 401)
-  return { db, canRead: inArray(sources.visibility, visible) }
+  return { db, canRead: inArray(sources.visibility, visible), actor }
 }

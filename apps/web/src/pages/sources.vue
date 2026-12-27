@@ -14,6 +14,7 @@ const message = ref('')
 const revisionMessage = ref('')
 const busy = ref(false)
 const vertical = ref(false)
+const userRole = ref<string>()
 const page = new AbortController()
 const selected = computed(() => sources.value.find((source) => String(source.id) === route.query.id))
 const version = computed(() => typeof route.query.version === 'string' ? route.query.version : undefined)
@@ -87,7 +88,20 @@ watch([selected, version], async ([source, requestedVersion], _, onCleanup) => {
   }
 }, { immediate: true })
 
-onMounted(loadSources)
+const canEditOcr = computed(() => {
+  if (!selected.value || (userRole.value !== 'owner' && userRole.value !== 'researcher')) return false
+  return !(selected.value.visibility === 'owner' && userRole.value !== 'owner')
+})
+
+onMounted(async () => {
+  await loadSources()
+  try {
+    const session = await ofetch<{ user?: { role?: string } }>('/api/auth/get-session', { retry: 0, signal: page.signal })
+    userRole.value = session?.user?.role
+  } catch {
+    // ロールを取得できない場合も校訂機能のリンクを出さないだけで、閲覧には影響しない
+  }
+})
 onBeforeUnmount(() => page.abort())
 </script>
 
@@ -114,6 +128,9 @@ onBeforeUnmount(() => page.abort())
       <section v-if="selected" aria-labelledby="source-heading">
         <p><RouterLink to="/sources">史料一覧に戻る</RouterLink></p>
         <h2 id="source-heading">原文（第{{ version }}版）</h2>
+        <p v-if="canEditOcr" class="ocr-entry">
+          <RouterLink :to="{ path: '/ocr-review', query: { id: selected.id } }">OCR結果の確認・校訂</RouterLink>
+        </p>
         <p v-if="revisionMessage" role="status">{{ revisionMessage }}</p>
         <template v-else-if="revision?.body">
           <label class="writing-option"><input v-model="vertical" type="checkbox"> 縦書き</label>

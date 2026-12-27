@@ -225,6 +225,25 @@ artifactDto          = { id, runId, sourceId, outputVersion, seq, kind, body: Js
 apiError = { error: { code: string, message: string } }   // 機密情報を含めない
 ```
 
+### 3.7 校訂・正式採用・原典プレビュー（機能5・2026-12-27承認）
+
+詳細なDDL・競合表・画面構成は機能5詳細設計（Wiki: https://outline-wiki.pitamai.com/doc/5ocr-3qoWI0NT6H ）を参照する。原則は以下のとおり。
+
+- 種類と来歴: `artifactKind` に `'ocr_revised'`（人間の校訂の全文スナップショット）を追加する（既存の `'ocr_confirmed'` は本機能では使わない）。人間校訂の `artifacts` 行は `run_id = NULL`（人間の編活動をRunに偽装しない）、`origin = 'human'`、`parent_artifact_id`（直前の校訂版または初回は基礎 `ocr_alto`）、`edited_by`（編集者の `auth_user.id`）を持つ。`body` は `{ text, textSha256, textRepresentation: 'utf8-text', baseArtifactId, sourceRunId }`。
+- 正規化の禁止: 校訂テキストに対して NFC/NFKC・改行変換・トリムを行わない（AI-G8-P03・OCR-D）。`textSha256` は保存文字列そのもののUTF-8バイト列のSHA-256。
+- 系列とOCC: `siso.editorial_series(source_artifact_id PK, source_id, current_artifact_id, updated_at)` が1つの基礎 `ocr_alto` に対する校訂系列を1本だけ持つ。保存は `current_artifact_id` がリクエストの `baseVersionId` と一致する場合のみ新しい `ocr_revised` をINSERTして進め、一致しない場合は409 `REVISION_CONFLICT` で拒否する（自動マージ・後勝ちなし）。保存は「保存する」操作でのみ行い、自動保存は行わない。
+- DBの不変性保護: `siso_app` の `artifacts` へのUPDATE権限を `adopted` 列のみに制限する（`permissions.sql` で `REVOKE UPDATE` 後に `GRANT UPDATE (adopted)`）。`ocr_raw`・`ocr_alto`・`ocr_revised` の `body` はSQLレベルでも更新できない。
+- 正式採用: `POST /api/artifacts/:id/adopt`（対象は `ocr_revised` のみ。リクエスト `{ expectedSourceVersion }`）。1つのトランザクションで次を行う: 史料行 `FOR UPDATE` と `current_version` の一致確認（違えば409 `VERSION_CONFLICT`）→ 採用者の `auth_user` 行 `FOR SHARE` で権限再評価（不可なら403/404）→ 採用履歴 `siso.artifact_adoptions`（`artifact_id UNIQUE`・`(source_id, version)` 複合FK・`created_by`・`created_at`）へINSERT（UNIQUE違反なら409 `ALREADY_ADOPTED`）→ `source_revisions` に新版 `version+1` をINSERT（`body` は校訂文字列そのまま、`metadata` は `{ adoptedArtifactId, baseArtifactId, sourceRunId, origin: 'human' }` で内部IDを含めない）と `sources.current_version` 更新 → 対象 `ocr_revised` の `adopted = true` 更新。旧版・旧成果の上書きは行わない。
+- 権限: 閲覧・一覧・比較は `mayRead`（史料の `visibility` を未採用のOCR・校訂成果にも継承）。校訂保存と正式採用は `canEditRevision`・`canAdoptRevision`（いずれも researcher/owner かつ閲覧可・`!stopped`）を `src/auth/auth.ts` に定義して一元化する。
+- API:
+  - `GET /api/sources/:id/artifacts`（既存拡張: `origin`・`baseArtifactId`・`isOwn`・`headArtifactId`・入力原典ID・ページ範囲等の要約を追加）
+  - `GET /api/artifacts/:id`（詳細と校訂版の履歴一覧。履歴要素には本文を含めず `id`・`parentArtifactId`・`origin`・`createdAt`・`adopted`・`isOwn` のみ）
+  - `POST /api/artifacts/:id/revisions`（校訂保存。`{ text, baseVersionId }` → 201。`:id` は基礎 `ocr_alto` のID）
+  - `POST /api/artifacts/:id/adopt`（正式採用。`{ expectedSourceVersion }` → `{ revision, adoption }`）
+  - `GET /api/sources/:id/originals/:fileId/preview?page=<N>`（原典プレビュー。PDFは対象ページを `render-pdf` でPNG描画して返し一時ディレクトリは即削除、画像はpng/jpeg/webpのみ配信。配信前にサイズ・SHA-256を照合し不一致は503。`Cache-Control: private, no-store`・`X-Content-Type-Options: nosniff`）
+- DTOと識別情報: `source_revisions.metadata` にも新規DTOにも編者・採用者の内部ID・ユーザー名を入れない。公開DTOでは `origin`・`createdAt`・`adopted`・`isOwn`（自分の編集かの真偽値）を返す（AUTH-F）。編者・採用者のIDの記録はDBの `edited_by`・`artifact_adoptions.created_by` に行う。
+- UI: 既存 `/sources` から入る独立画面 `/ocr-review?id=<sourceId>`（サイドバー項目は増やさない）。左ペインの切替（基礎OCR・原典画像・生XML/ALTO）＋右ペインの編集欄、比較表示、採用の確認パネル。トーストは使わず状態を操作箇所の文字で示し、ライトモードの生成り・茶色の既存トークンを使う。差分ライブラリは導入せず並列表示中心とする。
+
 ## 4. Worker Task構成（Graphile Worker・INT-C）
 
 | Task名 | 起点トリガ | 後続Job登録 | 備考 |
@@ -257,7 +276,7 @@ pending/running → cancelled            （利用者の取消要求のみ・QUE
 
 - 新版作成: トランザクション内で `version = current_version + 1` の版を挿入し `current_version` を更新（T03実績の原子更新）。
 - 旧版・旧成果物は非上書き・非削除（INT-B、AI-G6/G7）。
-- artifact採用 → 採用する確定本文（`ocr_alto` から生成した本文）を本文とする **新版（`version = current_version + 1`）を挿入して `current_version` を更新**し、対象 artifact の `adopted` を `true` にする（同一トランザクション）。既存版の `source_revisions.body` は上書きしない。採用しても旧版への確認状態は自動継承しない（AI-G7）。
+- artifact採用 → 採用する確定本文（校訂版 `ocr_revised` の全文）を本文とする **新版（`version = current_version + 1`）を挿入して `current_version` を更新**し、採用履歴（`artifact_adoptions`）の挿入と対象 `ocr_revised` の `adopted = true` 更新を行う（すべて同一トランザクション）。既存版の `source_revisions.body` は上書きしない。採用しても旧版への確認状態は自動継承しない（AI-G7）。
 
 ### 5.3 artifact
 
@@ -268,5 +287,6 @@ pending/running → cancelled            （利用者の取消要求のみ・QUE
 1. 本詳細設計（第1〜5節）は利用者がチャットで明示承認済みで、2026-12-27に Outline Wiki（https://outline-wiki.pitamai.com/doc/1-4ru8R4e221 ）へ起案登録済み。今後の正本はWiki側とし、改訂時はWikiを優先して更新する。
 2. 機能4（OCR）の起点・入力と成果契約・認可／原子性／取消については、2026-12-27の設計照合で以下を利用者が承認した: 手動起点のみ（§4自動登録なし）／入力は `originalFileId`＋ページ範囲／成果は `ocr_raw` と `ocr_alto` の別Artifact・`body` にXMLと来歴／採用時は新版作成／実行要求は閲覧権限＋researcher/owner・再評価は既存のT06方式を再利用／`siso.register_ocr_job` 経由の原子登録／`POST /api/runs/:id/cancel` による取消。
 3. ロードマップ第0節の「製品機能主導」方針のWiki（PoC総合ガイド）への記録は別途対応とする。
+4. 機能5（OCR成果物の確認・校訂・正式採用）の設計は2026-12-27に利用者が承認（§3.7・§5.2を参照）。
 
-承認後の実施状況: 機能1・2の製品APIは実装・検証済み。現在は機能4（OCRの製品APIとWorker接続）を実施する。
+承認後の実施状況: 機能1・2の製品APIと機能4の製品OCR API・Worker接続は実装・ローカル検証済み。機能5を実装・検証する。

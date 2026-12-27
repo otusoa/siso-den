@@ -15,6 +15,13 @@
       "when": 1798364080925,
       "tag": "0001_military_vargas",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798367142785,
+      "tag": "0002_omniscient_rogue",
+      "breakpoints": true
     }
   ]
 }

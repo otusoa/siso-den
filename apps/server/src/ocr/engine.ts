@@ -56,7 +56,7 @@ export type OriginalInput = {
 
 const sha256Hex = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 
-async function hashFile(filePath: string) {
+export async function hashFileSha256(filePath: string) {
   const hash = createHash('sha256')
   for await (const chunk of createReadStream(filePath)) hash.update(chunk)
   return hash.digest('hex')
@@ -148,7 +148,7 @@ export async function executeOcr(
   checkAborted()
 
   // 原典の不変性と入力同一性の確認（サイズとSHA-256）
-  const actualSha256 = await hashFile(input.filePath)
+  const actualSha256 = await hashFileSha256(input.filePath)
   if (actualSha256 !== input.sha256) throw new OcrProcessingError('original_hash_mismatch', 'failed')
 
   const isPdf = input.mimeType === 'application/pdf' || input.filename.toLowerCase().endsWith('.pdf')

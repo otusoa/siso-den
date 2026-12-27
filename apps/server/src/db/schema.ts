@@ -65,7 +65,7 @@ export const budgets = siso.table('budgets', {
 
 export const runStatus = ['pending', 'running', 'awaiting_review', 'succeeded', 'failed', 'unknown', 'cancelled'] as const
 export const runKind = ['ocr', 'translate', 'terminology'] as const
-export const artifactKind = ['ocr_raw', 'ocr_alto', 'ocr_confirmed', 'translation', 'terminology'] as const
+export const artifactKind = ['ocr_raw', 'ocr_alto', 'ocr_revised', 'ocr_confirmed', 'translation', 'terminology'] as const
 
 export const runs = siso.table('runs', {
   id: uuid().defaultRandom().primaryKey(),
@@ -108,6 +108,39 @@ export const artifacts = siso.table('artifacts', {
   body: jsonb().notNull(),
   adopted: boolean().notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  // 機能5: 人間校訂の来歴（機械生成Runの成果では origin・edited_by はNULL、parent_artifact_id も使わない）
+  origin: text(),
+  parentArtifactId: uuid('parent_artifact_id'),
+  editedBy: text('edited_by').references(() => user.id, { onDelete: 'restrict' }),
 }, (table) => [
   unique('artifacts_source_output_seq').on(table.sourceId, table.outputVersion, table.seq),
+  foreignKey({
+    name: 'artifacts_parent_artifact_fk',
+    columns: [table.parentArtifactId],
+    foreignColumns: [table.id],
+  }).onDelete('restrict'),
+])
+
+// 校訂系列の現在地（1つの基礎 ocr_alto に対して系統を1本に限定するOCCの核）
+export const editorialSeries = siso.table('editorial_series', {
+  sourceArtifactId: uuid('source_artifact_id').primaryKey().references(() => artifacts.id, { onDelete: 'restrict' }),
+  sourceId: integer('source_id').notNull().references(() => sources.id, { onDelete: 'restrict' }),
+  currentArtifactId: uuid('current_artifact_id').references(() => artifacts.id, { onDelete: 'restrict' }),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
+// 正式採用の履歴（artifact_id UNIQUE で二重採用をDB制約として拒否する）
+export const artifactAdoptions = siso.table('artifact_adoptions', {
+  id: uuid().defaultRandom().primaryKey(),
+  artifactId: uuid('artifact_id').notNull().unique('artifact_adoptions_artifact_unique').references(() => artifacts.id, { onDelete: 'restrict' }),
+  sourceId: integer('source_id').notNull().references(() => sources.id, { onDelete: 'restrict' }),
+  version: integer().notNull(),
+  createdBy: text('created_by').notNull().references(() => user.id, { onDelete: 'restrict' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  foreignKey({
+    name: 'artifact_adoptions_revision_fk',
+    columns: [table.sourceId, table.version],
+    foreignColumns: [sourceRevisions.sourceId, sourceRevisions.version],
+  }).onDelete('restrict'),
 ])

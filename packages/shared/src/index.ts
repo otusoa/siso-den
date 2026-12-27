@@ -111,7 +111,7 @@ export const runDetailDtoSchema = runDtoSchema.extend({
 export type RunDetailDto = z.infer<typeof runDetailDtoSchema>
 
 export const artifactKindSchema = z.enum([
-  'ocr_raw', 'ocr_alto', 'ocr_confirmed', 'translation', 'terminology',
+  'ocr_raw', 'ocr_alto', 'ocr_revised', 'ocr_confirmed', 'translation', 'terminology',
 ])
 export const artifactDtoSchema = z.object({
   id: z.uuid(),
@@ -123,7 +123,62 @@ export const artifactDtoSchema = z.object({
   body: z.record(z.string(), z.unknown()),
   adopted: z.boolean(),
   createdAt: z.string(),
+  // 機能5の来歴・一覧表示用の要約（機密の内部ユーザーIDは含めない・AUTH-F）
+  origin: z.string().nullable().optional(),
+  parentArtifactId: z.uuid().nullable().optional(),
+  baseArtifactId: z.uuid().optional(),
+  isOwn: z.boolean().optional(),
+  headArtifactId: z.uuid().nullable().optional(),
+  originalFileId: z.uuid().nullable().optional(),
+  pageFrom: z.number().int().nullable().optional(),
+  pageTo: z.number().int().nullable().optional(),
+  inputVersion: z.number().int().nullable().optional(),
+  engineVersion: z.string().nullable().optional(),
 })
 export type ArtifactDto = z.infer<typeof artifactDtoSchema>
 
 export const listArtifactsDtoSchema = z.object({ artifacts: z.array(artifactDtoSchema) })
+
+// 機能5: 校訂の履歴一覧と詳細
+export const artifactDetailDtoSchema = z.object({
+  artifact: artifactDtoSchema,
+  editorial: z.object({
+    headArtifactId: z.uuid().nullable(),
+    versions: z.array(z.object({
+      id: z.uuid(),
+      parentArtifactId: z.uuid().nullable(),
+      origin: z.string().nullable(),
+      createdAt: z.string(),
+      adopted: z.boolean(),
+      isOwn: z.boolean(),
+    })),
+    adoptions: z.array(z.object({
+      artifactId: z.uuid(),
+      version: z.number().int(),
+      createdAt: z.string(),
+    })),
+  }),
+})
+export type ArtifactDetailDto = z.infer<typeof artifactDetailDtoSchema>
+
+// 校訂保存: text には .trim() や正規化を一切掛けない（AI-G8-P03: 改行・空白・異体字を保存値のまま保つ）
+export const createEditorialRevisionRequestSchema = z.strictObject({
+  text: z.string().max(1_000_000),
+  baseVersionId: z.uuid().nullable(),
+})
+export type CreateEditorialRevisionRequest = z.infer<typeof createEditorialRevisionRequestSchema>
+
+export const adoptArtifactRequestSchema = z.strictObject({
+  expectedSourceVersion: z.number().int().min(1),
+})
+export type AdoptArtifactRequest = z.infer<typeof adoptArtifactRequestSchema>
+
+export const adoptArtifactResponseSchema = z.object({
+  revision: revisionDtoSchema,
+  adoption: z.object({
+    artifactId: z.uuid(),
+    version: z.number().int(),
+    createdAt: z.string(),
+  }),
+})
+export type AdoptArtifactResponse = z.infer<typeof adoptArtifactResponseSchema>

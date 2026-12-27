@@ -80,3 +80,12 @@ export function canRequestOcr(actor: Actor | undefined, visibility: 'member' | '
 export function canCancelRun(actor: Actor | undefined, createdBy: string, visibility: 'member' | 'researcher' | 'owner') {
   return mayRead(actor, visibility) && (isOwner(actor) || actor?.id === createdBy)
 }
+
+// 機能5: 校訂の編集・保存と正式採用の権限（権限表 §2: researcher/owner かつ閲覧権限あり。member不可）
+export function canEditRevision(actor: Actor | undefined, visibility: 'member' | 'researcher' | 'owner') {
+  return canRequestOcr(actor, visibility)
+}
+
+export function canAdoptRevision(actor: Actor | undefined, visibility: 'member' | 'researcher' | 'owner') {
+  return canRequestOcr(actor, visibility)
+}
