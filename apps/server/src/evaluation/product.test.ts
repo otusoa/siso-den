@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { createRequire } from 'node:module'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -19,6 +20,37 @@ import { discardStagedOriginal, publishOriginal, stageOriginal } from '../storag
 import { createEvaluationTask, type EvaluationMockBoundary } from '../worker/evaluation-task.ts'
 import { createLocalEvaluationMock } from '../worker/evaluation-mock.ts'
 import { readEvaluation } from './results.ts'
+import { failureCodeFromRun } from './dto.ts'
+import { recordEvaluationReview } from './service.ts'
+import type { Database } from '../auth/auth.ts'
+
+test('評価確認はロック後に史料または操作権限を失った場合に追記しない', async () => {
+  const actor = { id: 'researcher', role: 'researcher', stopped: false }
+  const found = { id: randomUUID(), source_id: 1, output_version: 1, visibility: 'member' }
+  for (const [source, user] of [
+    [undefined, actor],
+    [{ visibility: 'owner' }, actor],
+    [{ visibility: 'member' }, { ...actor, role: 'member' }],
+    [{ visibility: 'member' }, { ...actor, stopped: true }],
+    [{ visibility: 'member' }, undefined],
+  ]) {
+    const records = [found, source, user]
+    const db = {
+      transaction: (operation: (tx: unknown) => unknown) => operation({
+        execute: () => {
+          assert.ok(records.length, '権限喪失後に書き込みへ進んだ')
+          return { rows: [records.shift()].filter(Boolean) }
+        },
+      }),
+    } as unknown as Database
+    await assert.rejects(recordEvaluationReview(db, {
+      actor,
+      artifactId: found.id,
+      review: { regionId: 'r1', findingId: 'f1', judgment: 'held', evidence: '原典を確認中' },
+    }), { code: 'FORBIDDEN' })
+    assert.equal(records.length, 0)
+  }
+})
 
 // DB未接続の環境でも実行できる所見正規化・既定モックの単体検証
 test('所見の範囲外rectのreportedRect分離・異常所見の拒否・既定モックの照合', async () => {
@@ -463,6 +495,7 @@ out.joinpath('fixture.json').write_text(json.dumps({
     assert.equal(detail.partialIssues[0].regionId, 'target_line')
     assert.equal(detail.partialIssues[0].findings.length, 2)
     assert.equal(JSON.stringify(detail).includes('imageBase64'), false)
+    assert.equal((await api(`/api/artifacts/${artifactId}`, {}, researcher.cookie)).status, 404)
 
     // 既存の汎用Run詳細でも内部の送信前記録・resultが漏れない
     const genericRun = await api(`/api/runs/${runId}`, {}, researcher.cookie)
@@ -474,6 +507,38 @@ out.joinpath('fixture.json').write_text(json.dumps({
 
     // 保存用の参照を共有
     Object.assign(shared, { runId, artifactId })
+  })
+
+  const historyPath = (source: typeof main) =>
+    `/api/sources/${source.sourceId}/evaluation-runs?version=1&ocrRunId=${source.ocrRunId}&altoArtifactId=${source.altoId}`
+
+  await t.test('評価履歴は基礎OCRとALTOが一致する場合だけ返す', async () => {
+    const path = historyPath(main)
+    const history = await api(path, {}, researcher.cookie)
+    assert.equal(history.status, 200, JSON.stringify(history.body))
+    assert.equal((history.body as { runs: { id: string }[] }).runs[0]?.id, shared.runId)
+    assert.equal(JSON.stringify(history.body).includes('imageBase64'), false)
+    assert.deepEqual((await api(historyPath(memberSource), {}, member.cookie)).body, { runs: [] })
+    assert.equal((await api(path, {}, member.cookie)).status, 404)
+    for (const wrong of [
+      path.replace('/' + main.sourceId + '/', '/' + memberSource.sourceId + '/'),
+      path.replace('version=1', 'version=2'),
+      path.replace(main.ocrRunId, memberSource.ocrRunId),
+      path.replace(main.altoId, memberSource.altoId),
+    ]) assert.equal((await api(wrong, {}, researcher.cookie)).status, 404)
+    assert.equal((await artifactDetail(shared.artifactId, `?altoArtifactId=${memberSource.altoId}`)).status, 404)
+    const memberVisibleRun = await post(`/api/sources/${memberSource.sourceId}/evaluation-runs`, {
+      inputVersion: 1, ocrRunId: memberSource.ocrRunId, budgetId,
+      targets: [{ id: 'target_line', page: 1, lineId: 'line_1' }],
+    }, researcher.cookie)
+    assert.equal(memberVisibleRun.status, 201)
+    const result = await waitRunSucceeded((memberVisibleRun.body as { id: string }).id)
+    const visibleArtifact = result.evaluationArtifactIds[0]
+    assert.equal((await api(historyPath(memberSource), {}, member.cookie)).status, 200)
+    assert.equal((await artifactDetail(visibleArtifact, '', member.cookie)).status, 200)
+    assert.equal((await post(`/api/evaluations/artifacts/${visibleArtifact}/reviews`, {
+      regionId: 'target_line', findingId: 'issue_1', judgment: 'held', evidence: '根拠',
+    }, member.cookie)).status, 403)
   })
 
   // 権限・認可マトリクス（Workerを動かす前に実施）
@@ -557,7 +622,7 @@ out.joinpath('fixture.json').write_text(json.dumps({
     await adminPool.query("update siso.auth_user set role = 'member' where id = $1", [revocable.id])
     const callsBefore = mockCalls.length
     await runTask(deniedRun)
-    assert.deepEqual(await runState(deniedRun), { status: 'failed', result: 'permission_denied' })
+    assert.equal(failureCodeFromRun('failed', (await runState(deniedRun)).result), 'permission_denied')
     assert.equal(await artifactCount(deniedRun), '0')
     assert.equal(mockCalls.length, callsBefore)
     await adminPool.query("update siso.auth_user set role = 'researcher' where id = $1", [revocable.id])
@@ -573,6 +638,9 @@ out.joinpath('fixture.json').write_text(json.dumps({
     const raceRun = await startViaHttp()
     const budgetBefore = (await adminPool.query('select reserved_cents, used_cents from siso.budgets where id = $1', [budgetId])).rows[0]
     beforeMockReturn = async () => {
+      const runningHistory = await api(historyPath(main), {}, researcher.cookie)
+      assert.ok((runningHistory.body as { runs: { id: string; status: string; artifactId: string | null }[] }).runs
+        .some(row => row.id === raceRun && row.status === 'running' && row.artifactId === null))
       await adminPool.query("update siso.runs set status = 'cancelled', finalized_at = now() where id = $1", [raceRun])
     }
     await runTask(raceRun)
@@ -590,7 +658,7 @@ out.joinpath('fixture.json').write_text(json.dumps({
     const callsBeforeConsent = mockCalls.length
     await runTask(consentRun)
     maySendHook = undefined
-    assert.deepEqual(await runState(consentRun), { status: 'failed', result: 'transfer_denied' })
+    assert.equal(failureCodeFromRun('failed', (await runState(consentRun)).result), 'transfer_denied')
     assert.equal(mockCalls.length, callsBeforeConsent)
     assert.equal(await artifactCount(consentRun), '0')
     const budgetAfterConsent = (await adminPool.query('select reserved_cents, used_cents from siso.budgets where id = $1', [budgetId])).rows[0]
@@ -600,8 +668,14 @@ out.joinpath('fixture.json').write_text(json.dumps({
     // 5. 到達不明（unknown）→ send_pending 保持 → 再試行で reconcile により再送0・成果1・精算1回
     const unknownRun = await startViaHttp()
     mode = 'unknown_once'
+    const pendingHistory = await api(historyPath(main), {}, researcher.cookie)
+    assert.ok((pendingHistory.body as { runs: { id: string; status: string; artifactId: string | null }[] }).runs
+      .some(row => row.id === unknownRun && row.status === 'pending' && row.artifactId === null))
     const callsBeforeUnknown = mockCalls.length
     await assert.rejects(runTask(unknownRun), /transfer_unknown/)
+    const unknownHistory = await api(historyPath(main), {}, researcher.cookie)
+    assert.ok((unknownHistory.body as { runs: { id: string; status: string }[] }).runs
+      .some(row => row.id === unknownRun && row.status === 'unknown'))
     const attemptPending = (await adminPool.query<{ outcome: string; result: string | null }>(
       "select outcome, result from siso.attempts where run_id = $1", [unknownRun],
     )).rows[0]
@@ -655,8 +729,11 @@ out.joinpath('fixture.json').write_text(json.dumps({
     const poorRun = await startViaHttp(researcher.cookie, tinyBudget)
     const callsBeforePoor = mockCalls.length
     await runTask(poorRun)
-    assert.deepEqual(await runState(poorRun), { status: 'failed', result: 'budget_denied' })
+    assert.equal(failureCodeFromRun('failed', (await runState(poorRun)).result), 'budget_denied')
     assert.equal(mockCalls.length, callsBeforePoor)
+    const failedHistory = await api(historyPath(main), {}, researcher.cookie)
+    assert.ok((failedHistory.body as { runs: { id: string; status: string }[] }).runs
+      .some(row => row.id === poorRun && row.status === 'failed'))
   })
 
   await t.test('校訂・正式採用との分離・人間の確認履歴の保持・不変性', async () => {
@@ -687,6 +764,32 @@ out.joinpath('fixture.json').write_text(json.dumps({
       regionId: 'target_line', findingId: 'issue_1', judgment: 'held', evidence: '根拠',
     }, member.cookie)).status, 404)
 
+    // 別トランザクションが公開範囲を更新中に確認を開始し、ロック取得後の値で拒否されることを確認する。
+    const blocker = await adminPool.connect()
+    try {
+      await blocker.query('begin')
+      await blocker.query("update siso.sources set visibility = 'owner' where id = $1", [main.sourceId])
+      const pendingReview = post(`/api/evaluations/artifacts/${artifactId}/reviews`, {
+        regionId: 'target_line', findingId: 'issue_1', judgment: 'held', evidence: '公開範囲変更と並行',
+      }, researcher.cookie)
+      let waiting = false
+      for (let attempt = 0; attempt < 100 && !waiting; attempt++) {
+        await delay(50)
+        const result = await adminPool.query(
+          "select 1 from pg_stat_activity where wait_event_type = 'Lock' and query like 'select visibility from siso.sources%for share'",
+        )
+        waiting = !!result.rowCount
+      }
+      await blocker.query('commit')
+      assert.equal((await pendingReview).status, 403)
+      assert.ok(waiting, '確認処理は公開範囲を変更するトランザクションの終了を待つ')
+      assert.equal((await artifactDetail(artifactId, '', researcher.cookie)).status, 404)
+    } finally {
+      await blocker.query('rollback')
+      blocker.release()
+      await adminPool.query("update siso.sources set visibility = 'researcher' where id = $1", [main.sourceId])
+    }
+
     const researcherDetail = (await artifactDetail(artifactId, '', researcher.cookie)).body as Record<string, any>
     assert.equal(researcherDetail.reviews.length, 1)
     assert.equal(researcherDetail.reviews[0].judgment, 'confirmed')
@@ -705,5 +808,69 @@ out.joinpath('fixture.json').write_text(json.dumps({
     // 人間が確認したうえで既存の ocr_alto から校訂する正規経路は機能する
     const humanRevision = await post(`/api/artifacts/${main.altoId}/revisions`, { text: '人間が校訂した本文', baseVersionId: null }, researcher.cookie)
     assert.equal(humanRevision.status, 201)
+  })
+
+  await t.test('PC・モバイルで評価履歴を切り替え、旧詳細の応答を破棄する', {
+    skip: process.env.SISO_QA07_BROWSER !== '1',
+    timeout: 110_000,
+  }, async () => {
+    // 別版参照の検証用に先に作った第2版を現行版にし、第3版への正式採用を検証する。
+    await adminPool.query('update siso.sources set current_version = 2 where id = $1', [main.sourceId])
+    const { chromium } = createRequire(join(webRoot, 'package.json'))('playwright-core')
+    const browser = await chromium.launch({ channel: 'msedge', headless: true })
+    try {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+      await page.context().addCookies(researcher.cookie.split('; ').map(pair => {
+        const split = pair.indexOf('=')
+        return { name: pair.slice(0, split), value: pair.slice(split + 1), url: origin }
+      }))
+      const history = (await api(historyPath(main), {}, researcher.cookie)).body as {
+        runs: { id: string; artifactId: string | null }[]
+      }
+      const completed = history.runs.flatMap((row, index) => row.artifactId ? [{ artifactId: row.artifactId, index }] : [])
+      assert.ok(completed.length >= 2)
+      const [slow, next] = completed
+      let releaseSlow!: () => void
+      let markSlowStarted!: () => void
+      const slowStarted = new Promise<void>(resolve => { markSlowStarted = resolve })
+      const waitSlow = new Promise<void>(resolve => { releaseSlow = resolve })
+      // 両方とも実API応答を使い、先に選んだ評価の応答だけを遅らせる。
+      const slowResponse = (await artifactDetail(slow!.artifactId)).body
+      await page.route(new RegExp(`/api/evaluations/artifacts/${slow!.artifactId}(?:\\?|$)`), async (route: {
+        fulfill: (options: { json: unknown }) => Promise<void>
+      }) => {
+        markSlowStarted()
+        await waitSlow
+        await route.fulfill({ json: slowResponse }).catch(() => {})
+      })
+      await page.goto(`${origin}/ocr-review?id=${main.sourceId}&artifact=${main.altoId}`)
+      const triggers = page.getByLabel('評価履歴', { exact: true }).getByRole('button')
+      await triggers.first().waitFor()
+      assert.equal(await triggers.first().getAttribute('data-state'), 'active')
+      await triggers.nth(slow!.index).click()
+      await Promise.race([slowStarted, delay(10_000, undefined, { ref: false }).then(() => assert.fail('旧評価の詳細要求を捕捉できませんでした'))])
+      await triggers.nth(next!.index).click()
+      await page.getByLabel('所見詳細').waitFor()
+      releaseSlow()
+      assert.equal(await triggers.nth(next!.index).getAttribute('data-state'), 'active')
+      await page.getByText('AIの根拠', { exact: true }).waitFor()
+      await page.setViewportSize({ width: 390, height: 844 })
+      await triggers.nth(next!.index).click()
+      await page.getByLabel('所見一覧').getByRole('button').first().click()
+      await page.getByLabel('所見詳細').waitFor()
+      await page.getByRole('button', { name: '原典画像', exact: true }).click()
+      await page.locator('img.original-image').waitFor()
+      await page.locator('.ocr-editor-content .ProseMirror').fill('統合検証の校訂本文')
+      await page.getByTestId('save-button').click()
+      await page.getByText(/新しい校訂版として保存しました/).waitFor()
+      await page.getByTestId('adopt-open-button').click()
+      await page.getByTestId('adopt-confirm-button').click()
+      await page.getByText(/採用済み（第3版として/).waitFor()
+      const adopted = await api(`/api/sources/${main.sourceId}/revisions/3`, {}, researcher.cookie)
+      assert.equal(adopted.status, 200)
+      assert.equal((adopted.body as { body: string }).body, '統合検証の校訂本文')
+    } finally {
+      await browser.close()
+    }
   })
 })

@@ -29,6 +29,13 @@ export function publicManifestFromRunResult(result: string | null): PublicEvalua
 
 export function failureCodeFromRun(runStatus: string, result: string | null): string | null {
   if (runStatus !== 'failed' && runStatus !== 'unknown' && runStatus !== 'cancelled') return null
+  if (result?.startsWith('{')) {
+    try {
+      result = JSON.parse(result)?.failureCode ?? null
+    } catch {
+      return null
+    }
+  }
   return result && /^[a-z_]{1,64}$/.test(result) ? result : null
 }
 

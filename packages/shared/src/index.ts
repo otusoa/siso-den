@@ -292,6 +292,20 @@ export const evaluationRunDetailDtoSchema = z.object({
 })
 export type EvaluationRunDetailDto = z.infer<typeof evaluationRunDetailDtoSchema>
 
+export const evaluationHistoryDtoSchema = z.object({
+  runs: z.array(z.object({
+    id: z.uuid(),
+    artifactId: z.uuid().nullable(),
+    status: z.enum(['pending', 'running', 'awaiting_review', 'succeeded', 'failed', 'unknown', 'cancelled']),
+    createdAt: z.iso.datetime(),
+    lastAttemptAt: z.iso.datetime().nullable(),
+    model: z.string().nullable(),
+    promptVersion: z.string().nullable(),
+    failureCode: z.string().nullable(),
+  })),
+})
+export type EvaluationHistoryDto = z.infer<typeof evaluationHistoryDtoSchema>
+
 export const evaluationFindingEntrySchema = z.object({
   regionId: z.string(),
   page: z.number().int(),

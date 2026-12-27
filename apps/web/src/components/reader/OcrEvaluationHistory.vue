@@ -1,0 +1,225 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { ofetch } from 'ofetch'
+import { StepperItem, StepperRoot, StepperTitle, StepperTrigger } from 'reka-ui'
+import {
+  evaluationArtifactDetailDtoSchema, evaluationHistoryDtoSchema,
+  type EvaluationArtifactDetailDto, type EvaluationFindingEntry, type EvaluationHistoryDto,
+} from '@siso-den/shared'
+
+const props = defineProps<{ sourceId: number, version: number, ocrRunId: string, altoArtifactId: string }>()
+const history = ref<EvaluationHistoryDto['runs']>([])
+const selectedRunId = ref<string>()
+const detail = ref<EvaluationArtifactDetailDto>()
+const selectedFinding = ref<EvaluationFindingEntry>()
+const refresh = ref(0)
+const retryDetail = ref(0)
+const historyState = ref<'loading' | 'ready' | 'error'>('loading')
+const detailState = ref<'loading' | 'ready' | 'error'>('ready')
+const filter = ref<'all' | 'issue' | 'unreadable' | 'unreviewed'>('all')
+const page = ref<number>()
+const issue = ref<EvaluationFindingEntry['issue']>()
+const judgment = ref<'confirmed' | 'held' | 'dismissed'>()
+const readability = ref<'readable' | 'unreadable'>()
+const scope = computed(() => ({ version: props.version, ocrRunId: props.ocrRunId, altoArtifactId: props.altoArtifactId }))
+const selectedRun = computed(() => history.value.find(run => run.id === selectedRunId.value))
+const currentStep = computed(() => history.value.findIndex(run => run.id === selectedRunId.value) + 1)
+const pages = computed(() => detail.value?.manifest.pages.map(entry => entry.page) ?? [])
+const statusLabel = {
+  pending: '実行待ち', running: '実行中', awaiting_review: '確認待ち', succeeded: '完了',
+  failed: '失敗', unknown: '結果不明', cancelled: 'キャンセル',
+}
+const issueLabel = { omission: '欠落', substitution: '置換', insertion: '挿入', annotation: '注釈', layout: 'レイアウト' }
+const judgmentLabel = { confirmed: '確認', held: '保留', dismissed: '却下' }
+const regionLabel: Record<string, string> = { evaluated: '評価済み', not_run: '未実行', invalid_response: '不正応答' }
+const formatTime = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'short', timeStyle: 'medium' }).format
+
+function label(finding: EvaluationFindingEntry) {
+  if (finding.issue) return issueLabel[finding.issue]
+  return finding.kind === 'unreadable' ? '判読不能' : '指摘なし'
+}
+
+function reviewsOf(finding: EvaluationFindingEntry) {
+  return detail.value?.reviews.filter(row => row.regionId === finding.regionId && row.findingId === finding.id) ?? []
+}
+
+function regionOf(finding: EvaluationFindingEntry) {
+  return detail.value?.manifest.regions.find(region => region.id === finding.regionId)
+}
+
+const findings = computed(() => (detail.value?.findings ?? []).filter(finding => {
+  const latestReview = reviewsOf(finding).at(-1)
+  return (filter.value === 'all' || filter.value === finding.kind || (filter.value === 'unreviewed' && !latestReview))
+    && (page.value === undefined || finding.page === page.value)
+    && (!issue.value || finding.issue === issue.value)
+    && (!judgment.value || latestReview?.judgment === judgment.value)
+    && (!readability.value || (finding.kind === 'unreadable') === (readability.value === 'unreadable'))
+}))
+
+watch(findings, rows => {
+  if (!selectedFinding.value || !rows.includes(selectedFinding.value)) selectedFinding.value = rows[0]
+})
+
+watch(refresh, async (_, __, onCleanup) => {
+  const request = new AbortController()
+  onCleanup(() => request.abort())
+  historyState.value = 'loading'
+  try {
+    const raw = await ofetch(`/api/sources/${props.sourceId}/evaluation-runs`, {
+      query: scope.value, retry: 0, signal: request.signal,
+    })
+    if (request.signal.aborted) return
+    history.value = evaluationHistoryDtoSchema.parse(raw).runs
+    if (!selectedRun.value) selectedRunId.value = history.value[0]?.id
+    historyState.value = 'ready'
+  } catch {
+    if (request.signal.aborted) return
+    history.value = []
+    selectedRunId.value = undefined
+    historyState.value = 'error'
+  }
+}, { immediate: true })
+
+watch([() => selectedRun.value?.artifactId, retryDetail], async ([id], _, onCleanup) => {
+  const request = new AbortController()
+  onCleanup(() => request.abort())
+  detail.value = undefined
+  selectedFinding.value = undefined
+  page.value = undefined
+  detailState.value = id ? 'loading' : 'ready'
+  if (!id) return
+  try {
+    const raw = await ofetch(`/api/evaluations/artifacts/${id}`, {
+      query: { sourceId: props.sourceId, ...scope.value }, retry: 0, signal: request.signal,
+    })
+    if (request.signal.aborted) return
+    detail.value = evaluationArtifactDetailDtoSchema.parse(raw)
+    detailState.value = 'ready'
+  } catch {
+    if (!request.signal.aborted) detailState.value = 'error'
+  }
+}, { flush: 'sync' })
+</script>
+
+<template>
+  <section class="evaluation" aria-labelledby="ocr-evaluation-heading">
+    <header>
+      <h2 id="ocr-evaluation-heading">AI評価履歴</h2>
+      <button type="button" :disabled="historyState === 'loading'" @click="refresh++">履歴を更新</button>
+    </header>
+    <p v-if="historyState === 'loading'" role="status">評価履歴を読み込み中です。</p>
+    <p v-else-if="historyState === 'error'" role="alert">評価履歴を取得できませんでした。</p>
+    <p v-else-if="!history.length">このOCR成果に対応する評価履歴はありません。</p>
+    <template v-else-if="selectedRun">
+      <StepperRoot
+        class="history" aria-label="評価履歴" :model-value="currentStep" :linear="false"
+        @update:model-value="step => { if (step) selectedRunId = history[step - 1]?.id }"
+      >
+        <StepperItem v-for="(run, index) in history" :key="run.id" :step="index + 1">
+          <StepperTrigger class="step">
+            <StepperTitle>{{ index === 0 ? '最新 · ' : '' }}{{ formatTime(new Date(run.createdAt)) }} · {{ statusLabel[run.status] }}</StepperTitle>
+          </StepperTrigger>
+        </StepperItem>
+      </StepperRoot>
+      <p>
+        {{ statusLabel[selectedRun.status] }} · 受付 {{ formatTime(new Date(selectedRun.createdAt)) }}
+        <span v-if="selectedRun.lastAttemptAt"> · 最終試行 {{ formatTime(new Date(selectedRun.lastAttemptAt)) }}</span>
+        · モデル {{ selectedRun.model ?? '記録なし' }} · プロンプト {{ selectedRun.promptVersion ?? '記録なし' }}
+      </p>
+      <p v-if="selectedRun.failureCode">結果コード {{ selectedRun.failureCode }}</p>
+      <p v-if="!selectedRun.artifactId" role="status">表示できる評価結果はありません。</p>
+      <p v-else-if="detailState === 'loading'" role="status">所見を読み込み中です。</p>
+      <div v-else-if="detailState === 'error'">
+        <p role="alert">評価結果を取得できませんでした。</p>
+        <button type="button" @click="retryDetail++">評価結果を再取得</button>
+      </div>
+      <template v-else-if="detail">
+        <p>評価済み {{ detail.coverage.evaluated }} / {{ detail.coverage.targeted }} 領域 · 判読不能を含む {{ detail.coverage.unreadable }} · 未実行 {{ detail.coverage.notRun }} · 不正応答 {{ detail.coverage.invalid }}</p>
+        <details v-if="detail.coverage.notRun || detail.coverage.invalid">
+          <summary>所見を取得できなかった領域</summary>
+          <ul>
+            <li v-for="region in detail.regions.filter(row => row.state !== 'evaluated')" :key="region.regionId">
+              {{ detail.manifest.regions.find(row => row.id === region.regionId)?.page }}ページ · {{ region.regionId }} · {{ regionLabel[region.state] }}
+            </li>
+          </ul>
+        </details>
+        <div class="filters">
+          <label>所見 <select v-model="filter">
+            <option value="all">すべて</option><option value="issue">指摘あり</option>
+            <option value="unreadable">判読不能</option><option value="unreviewed">未確認</option>
+          </select></label>
+          <label>ページ <select v-model="page">
+            <option :value="undefined">すべて</option><option v-for="number in pages" :key="number" :value="number">{{ number }}</option>
+          </select></label>
+          <label>指摘種別 <select v-model="issue">
+            <option :value="undefined">すべて</option><option v-for="(name, key) in issueLabel" :key="key" :value="key">{{ name }}</option>
+          </select></label>
+          <label>確認状態 <select v-model="judgment">
+            <option :value="undefined">すべて</option><option v-for="(name, key) in judgmentLabel" :key="key" :value="key">{{ name }}</option>
+          </select></label>
+          <label>判読可能性 <select v-model="readability">
+            <option :value="undefined">すべて</option><option value="readable">判読不能以外</option><option value="unreadable">判読不能</option>
+          </select></label>
+        </div>
+        <p v-if="!findings.length">該当する所見はありません。</p>
+        <div v-else class="findings">
+          <ul aria-label="所見一覧">
+            <li v-for="finding in findings" :key="JSON.stringify([finding.regionId, finding.id])">
+              <button type="button" :aria-pressed="selectedFinding === finding" @click="selectedFinding = finding">
+                {{ finding.page }}ページ · {{ label(finding) }} · {{ reviewsOf(finding).length ? judgmentLabel[reviewsOf(finding).at(-1)!.judgment] : '未確認' }}
+                <span class="excerpt">{{ regionOf(finding)?.text }}</span>
+              </button>
+            </li>
+          </ul>
+          <div v-if="selectedFinding" class="finding-detail" aria-label="所見詳細">
+            <h3>{{ selectedFinding.page }}ページ · {{ label(selectedFinding) }}</h3>
+            <dl>
+              <dt>評価状態</dt>
+              <dd>
+                {{ regionLabel[detail.regions.find(region => region.regionId === selectedFinding?.regionId)?.state ?? ''] ?? '記録なし' }}
+                <span v-if="detail.regions.some(region => region.regionId === selectedFinding?.regionId && region.partialIssue)"> · 部分疑義</span>
+              </dd>
+              <dt>OCR文字列</dt><dd class="verbatim">{{ regionOf(selectedFinding)?.text || '文字列なし' }}</dd>
+              <dt>AIの根拠</dt><dd class="verbatim">{{ selectedFinding.evidence }}</dd>
+              <dt>AIの読み候補</dt>
+              <dd v-if="selectedFinding.candidates?.length"><ul><li v-for="(candidate, index) in selectedFinding.candidates" :key="index" class="verbatim">{{ candidate }}</li></ul></dd>
+              <dd v-else>候補なし</dd>
+              <dt v-if="selectedFinding.rect">検証済み座標（ページ画像のpx）</dt>
+              <dd v-if="selectedFinding.rect">{{ selectedFinding.rect.join(', ') }}</dd>
+              <dt v-if="selectedFinding.reportedRect">AIの申告座標（未検証）</dt>
+              <dd v-if="selectedFinding.reportedRect">{{ selectedFinding.reportedRect.join(', ') }}</dd>
+              <dt>確認履歴</dt>
+              <dd v-if="reviewsOf(selectedFinding).length">
+                <ul><li v-for="row in reviewsOf(selectedFinding)" :key="row.id">
+                  {{ judgmentLabel[row.judgment] }} · {{ formatTime(new Date(row.createdAt)) }}<span v-if="row.isOwn"> · 自分</span>
+                  <div class="verbatim">{{ row.evidence }}</div>
+                </li></ul>
+              </dd>
+              <dd v-else>未確認</dd>
+            </dl>
+          </div>
+        </div>
+      </template>
+    </template>
+  </section>
+</template>
+
+<style scoped>
+.evaluation { border: 1px solid #ded5c7; border-radius: 0.5rem; padding: 1rem; margin-block: 1rem; min-width: 0; }
+header, .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
+header { justify-content: space-between; }
+.history { display: flex; overflow-x: auto; gap: 0.4rem; padding: 0.4rem 0.2rem; }
+.step { white-space: nowrap; }
+button { border: 1px solid #cdbda8; padding: 0.35rem 0.6rem; border-radius: 0.3rem; }
+.step[data-state='active'], button[aria-pressed='true'] { background: #eee1cd; border-color: #8a6d45; }
+.findings { display: grid; gap: 1rem; margin-block-start: 0.75rem; }
+.findings > ul { list-style: none; margin: 0; padding: 0.2rem; max-height: 15rem; overflow: auto; }
+.findings > ul button { width: 100%; text-align: start; margin-block-end: 0.25rem; }
+.excerpt { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.verbatim { white-space: pre-wrap; overflow-wrap: anywhere; }
+dd { margin: 0 0 0.55rem; }
+dt { font-weight: 600; }
+@media (min-width: 48rem) {
+  .findings { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+}
+</style>

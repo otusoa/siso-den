@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm'
+import { and, eq, notInArray } from 'drizzle-orm'
 import { defineHandler } from 'nitro'
 import { artifactKindSchema, listArtifactsDtoSchema } from '@siso-den/shared'
 import { authorizeSourceReader, readError, revisionNumber, sourceNotFound } from '../../../auth/source-reader'
@@ -22,7 +22,8 @@ export default defineHandler(async (event) => {
   const kindParsed = kindRaw === undefined ? undefined : artifactKindSchema.safeParse(kindRaw)
   if (kindParsed && !kindParsed.success) return readError('INVALID_REQUEST', 'kind が不正です', 400)
 
-  const conditions = [eq(artifacts.sourceId, sourceId), reader.canRead]
+  const conditions = [eq(artifacts.sourceId, sourceId), reader.canRead,
+    notInArray(artifacts.kind, ['ocr_evaluation', 'ocr_evaluation_review'])]
   if (version !== undefined) conditions.push(eq(artifacts.outputVersion, version))
   if (kindParsed?.data) conditions.push(eq(artifacts.kind, kindParsed.data))
 

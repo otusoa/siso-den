@@ -11,6 +11,7 @@ import {
 } from '@siso-den/shared'
 import type { ArtifactDetailDto, ArtifactDto, EditorialMark, SourceDto } from '@siso-den/shared'
 import OcrTypesetEditor from '../components/reader/OcrTypesetEditor.vue'
+import OcrEvaluationHistory from '../components/reader/OcrEvaluationHistory.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { computeGraphemeDiff } from '../utils/grapheme-diff'
 
@@ -638,6 +639,11 @@ onBeforeUnmount(() => page.abort())
         </CollapsibleRoot>
 
         <template v-if="selectedBase && detail">
+          <OcrEvaluationHistory
+            v-if="selectedBase.runId && selectedBase.sourceId === sourceId"
+            :key="selectedBase.id" :source-id="selectedBase.sourceId" :version="selectedBase.outputVersion"
+            :ocr-run-id="selectedBase.runId" :alto-artifact-id="selectedBase.id"
+          />
           <!-- 校訂履歴（直線の系統） -->
           <CollapsibleRoot v-model:open="historyOpen" as="section" class="card disclosure" aria-labelledby="history-heading">
             <h2 id="history-heading" class="disclosure-heading">

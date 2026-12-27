@@ -89,7 +89,7 @@ export async function recordEvaluationReview(
       throw new EvaluationError(404, 'NOT_FOUND', '対象の評価成果が見つかりません')
     }
     const locked = await lockSourceAndActor(tx, found.source_id, input.actor.id)
-    if (!canRequestOcr(locked.actor, found.visibility)) {
+    if (!locked.source || !canRequestOcr(locked.actor, locked.source.visibility)) {
       throw new EvaluationError(403, 'FORBIDDEN', '確認記録の追加には研究者またはオーナー権限が必要です')
     }
     const exists = (found.body.regions ?? []).some(region => region.regionId === review.regionId &&

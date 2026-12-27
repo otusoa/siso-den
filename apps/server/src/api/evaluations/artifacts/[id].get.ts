@@ -35,7 +35,8 @@ export default defineHandler(async (event) => {
   if (!matchesRelatedQuery(
     { sourceId: query.get('sourceId') ?? undefined, version: query.get('version') ?? undefined, ocrRunId: query.get('ocrRunId') ?? undefined },
     { sourceId: artifact.sourceId, version: artifact.outputVersion, ocrRunId: manifest.ocrRunId },
-  ) || manifest.sourceId !== artifact.sourceId || manifest.inputVersion !== artifact.outputVersion) {
+  ) || (query.has('altoArtifactId') && query.get('altoArtifactId') !== manifest.altoArtifactId)
+    || manifest.sourceId !== artifact.sourceId || manifest.inputVersion !== artifact.outputVersion) {
     return readError('NOT_FOUND', '対象の評価成果が見つかりません', 404)
   }
 

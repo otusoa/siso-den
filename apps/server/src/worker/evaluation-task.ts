@@ -81,7 +81,16 @@ function readManifest(run: RunRow): InputManifest {
 }
 
 async function endRun(tx: PoolClient, id: string, status: string, reason: string | null = null): Promise<undefined> {
-  await tx.query('update siso.runs set status = $2, result = $3, finalized_at = now() where id = $1', [id, status, reason])
+  // 成果がない終了時にも、履歴を元のOCR・ALTOに結び付ける識別子だけを残す。
+  await tx.query(
+    `update siso.runs set status = $2, finalized_at = now(),
+       result = case when $3::text is not null and left(result, 1) = '{' then
+         jsonb_build_object('ocrRunId', result::jsonb->'ocrRunId', 'altoArtifactId', result::jsonb->'altoArtifactId',
+           'promptVersion', result::jsonb->'promptVersion', 'failureCode', $3::text)::text
+       else $3::text end
+     where id = $1`,
+    [id, status, reason],
+  )
   return undefined
 }
 
@@ -285,7 +294,14 @@ export function createEvaluationTask(options: { pool: Pool; mock: EvaluationMock
     signal?.throwIfAborted()
     // モックの従来経路では unknown で例外を投げて Graphile の再試行（send_pending から reconcile）に委譲する。
     // 実Provider経路（budgetHooks有）では例外で再投入せず、このTx内で保守的に精算して失敗終端にする（自動再送しない）。
-    if (response !== 'lost' && 'unknown' in response && !budgetHooks) throw new Error('transfer_unknown')
+    if (response !== 'lost' && 'unknown' in response && !budgetHooks) {
+      await pool.query(
+        `update siso.attempts set result = (coalesce(result, '{}')::jsonb || '{"resultUnknown":true}'::jsonb)::text
+         where id = $1 and outcome = 'send_pending'`,
+        [prepared.transferId],
+      )
+      throw new Error('transfer_unknown')
+    }
 
     await transaction(pool, async tx => {
       const run = await lockRun(tx, runId)
