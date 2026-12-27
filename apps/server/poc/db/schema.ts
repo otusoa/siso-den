@@ -10,9 +10,12 @@ export const recoveryRuns = poc.table('recovery_runs', {
   result: text(),
 })
 
+export const sourceVisibility = poc.enum('source_visibility', ['member', 'researcher', 'owner'])
+
 export const sources = poc.table('sources', {
   id: integer().primaryKey().generatedAlwaysAsIdentity(),
   currentVersion: integer('current_version').notNull().default(1),
+  visibility: sourceVisibility().notNull().default('researcher'),
 })
 
 export const originalFiles = poc.table('original_files', {

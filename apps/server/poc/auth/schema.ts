@@ -1,4 +1,4 @@
-import { boolean, pgSchema, text, timestamp } from 'drizzle-orm/pg-core'
+import { boolean, pgSchema, text, timestamp, uuid } from 'drizzle-orm/pg-core'
 
 const schema = pgSchema('siso_poc')
 const time = (name: string) => timestamp(name, { withTimezone: true })
@@ -41,3 +41,9 @@ export const invite = schema.table('auth_invite', {
 })
 
 export const bootstrap = schema.table('auth_bootstrap', { key: text().primaryKey() })
+
+export const authorizationRun = schema.table('auth_poc_run', {
+  id: uuid().defaultRandom().primaryKey(),
+  actorId: text('actor_id').notNull().references(() => user.id),
+  result: text(),
+})

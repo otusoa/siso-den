@@ -8,7 +8,7 @@ import { and, eq, gt, isNull, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import type { openPocDatabase } from '../../src/db/poc-connection.ts'
 import * as schema from './schema.ts'
-import { originalFiles } from '../db/schema.ts'
+import { originalFiles, sources } from '../db/schema.ts'
 import { readVerifiedOriginal } from '../storage/originals.ts'
 
 type Database = ReturnType<typeof openPocDatabase>['db']
@@ -58,12 +58,36 @@ export function createPocAuth(db: Database, config: { origin: string; secret: st
   }
 
   const auth = instance(db)
+  function mayRead(actor: { role: string; stopped: boolean } | undefined, visibility = 'researcher') {
+    const parsed = role.safeParse(actor?.role)
+    if (!actor || actor.stopped || !parsed.success) return false
+    if (visibility === 'member') return true
+    if (visibility === 'owner') return parsed.data === 'owner'
+    return visibility === 'researcher' && roles[parsed.data].authorize({ restrictedSource: ['read'] }).success
+  }
+
   async function canReadOriginal(actorId: string) {
     const [actor] = await db.select({ role: schema.user.role, stopped: schema.user.stopped })
       .from(schema.user).where(eq(schema.user.id, actorId))
-    const parsed = role.safeParse(actor?.role)
-    return !!actor && !actor.stopped && parsed.success
-      && roles[parsed.data].authorize({ restrictedSource: ['read'] }).success
+    return mayRead(actor)
+  }
+
+  async function canStartRun(runId: string) {
+    const [run] = await db.select().from(schema.authorizationRun).where(eq(schema.authorizationRun.id, runId))
+    return !!run && run.result === null && await canReadOriginal(run.actorId)
+  }
+
+  async function completeRun(runId: string, result: string) {
+    return db.transaction(async (tx) => {
+      const [run] = await tx.select().from(schema.authorizationRun)
+        .where(eq(schema.authorizationRun.id, runId)).for('update')
+      if (!run || run.result !== null) return false
+      // 権限変更と成果の確定が同時に進まないよう、コミットまで主体の行を保護する。
+      const [actor] = await tx.select().from(schema.user).where(eq(schema.user.id, run.actorId)).for('share')
+      if (!mayRead(actor)) return false
+      await tx.update(schema.authorizationRun).set({ result }).where(eq(schema.authorizationRun.id, runId))
+      return true
+    })
   }
   type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0]
 
@@ -123,13 +147,14 @@ export function createPocAuth(db: Database, config: { origin: string; secret: st
       if (!session || session.user.stopped || !actorRole.success) return json({ error: 'AUTH' }, 401)
       const access = roles[actorRole.data]
       if (originalId && config.storageRoot) {
-        if (!await canReadOriginal(session.user.id)) return json({ error: 'FORBIDDEN' }, 403)
         const id = z.uuid().safeParse(originalId)
         if (!id.success) return json({ error: 'NOT_FOUND' }, 404)
-        const [entry] = await db.select().from(originalFiles).where(eq(originalFiles.id, id.data))
-        if (!entry) return json({ error: 'NOT_FOUND' }, 404)
+        const [found] = await db.select({ entry: originalFiles, visibility: sources.visibility })
+          .from(originalFiles).innerJoin(sources, eq(sources.id, originalFiles.sourceId))
+          .where(eq(originalFiles.id, id.data))
+        if (!found || !mayRead(session.user, found.visibility)) return json({ error: 'NOT_FOUND' }, 404)
         try {
-          const bytes = await readVerifiedOriginal(config.storageRoot, entry)
+          const bytes = await readVerifiedOriginal(config.storageRoot, found.entry)
           return new Response(new Uint8Array(bytes), { headers: {
             'content-type': 'application/octet-stream',
             'content-disposition': 'attachment',
@@ -158,5 +183,5 @@ export function createPocAuth(db: Database, config: { origin: string; secret: st
       throw error
     }
   }
-  return { handle, initializeOwner, canReadOriginal }
+  return { handle, initializeOwner, canReadOriginal, canStartRun, completeRun }
 }

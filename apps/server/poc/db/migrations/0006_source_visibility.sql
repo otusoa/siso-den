@@ -1,0 +1,2 @@
+CREATE TYPE "siso_poc"."source_visibility" AS ENUM('member', 'researcher', 'owner');--> statement-breakpoint
+ALTER TABLE "siso_poc"."sources" ADD COLUMN "visibility" "siso_poc"."source_visibility" DEFAULT 'researcher' NOT NULL;

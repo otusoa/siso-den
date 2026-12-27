@@ -5,8 +5,8 @@ import { cp, mkdtemp, readFile, unlink, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test, type TestContext } from 'node:test'
-import { eq } from 'drizzle-orm'
-import { makeWorkerUtils, runOnce } from 'graphile-worker'
+import { eq, sql } from 'drizzle-orm'
+import { makeWorkerUtils, run, runOnce } from 'graphile-worker'
 import { z } from 'zod'
 import { openPocDatabase } from '../../src/db/poc-connection.ts'
 import { originalFiles, recoveryRuns, revisionMetadata, revisions, sources } from '../db/schema.ts'
@@ -134,11 +134,39 @@ test('pg_dump と原典ファイルから空のDBと保存先を復元する', a
   const [pending] = await db.db.insert(recoveryRuns).values({}).returning()
   const taskName = 'resume_' + pending.id.replaceAll('-', '')
   t.after(() => db.db.delete(recoveryRuns).where(eq(recoveryRuns.id, pending.id)))
-  pendingJobId = (await queue.addJob(taskName, { runId: pending.id })).id
+  const pendingJob = await queue.addJob(taskName, { runId: pending.id })
+  pendingJobId = pendingJob.id
 
   // 外部の書き込みがない PoC で、DBと確定ファイルを同じ検証セットとして退避する。
   await cp(join(root, 'live', 'originals'), join(backup, 'originals'), { recursive: true })
-  const archive = postgresTool(['pg_dump', '-U', 'siso_poc_admin', '-Fc', 'siso_poc'])
+  let markLocked!: (workerId: string) => void
+  const locked = new Promise<string>((resolve) => { markLocked = resolve })
+  let releaseTask!: () => void
+  const finishTask = new Promise<void>((resolve) => { releaseTask = resolve })
+  const sourceWorker = await run({
+    connectionString: `postgresql://siso_poc_migrator:poc_migrator_local@${dbAddress}/siso_poc`,
+    schema: graphileSchema,
+    noHandleSignals: true,
+    preset: { worker: { completeJobBatchDelay: 0 } },
+    taskList: { [taskName]: async (_payload, { job }) => {
+      assert.ok(job.locked_by)
+      markLocked(job.locked_by)
+      await finishTask
+    } },
+  })
+  let workerId: string
+  let archive: Buffer
+  try {
+    const signal = AbortSignal.timeout(5000)
+    workerId = await Promise.race([locked, new Promise<never>((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    })])
+    archive = postgresTool(['pg_dump', '-U', 'siso_poc_admin', '-Fc', 'siso_poc'])
+  } finally {
+    const stopped = sourceWorker.stop()
+    releaseTask()
+    await stopped
+  }
   await writeFile(join(backup, 'db.dump'), archive)
   await unlink(originalPath(join(root, 'live'), entry.id))
 
@@ -161,6 +189,20 @@ test('pg_dump と原典ファイルから空のDBと保存先を復元する', a
   await assert.rejects(reader.db.delete(originalFiles).where(eq(originalFiles.id, entry.id)), postgresCode('42501'))
   const [before] = await owner.db.select().from(recoveryRuns).where(eq(recoveryRuns.id, pending.id))
   assert.deepEqual(before, pending)
+  const { rows: restoredJobs } = await owner.db.execute(
+    sql`select locked_by from graphile_worker_t04_backup.jobs where id = ${pendingJob.id}`,
+  )
+  assert.deepEqual(restoredJobs, [{ locked_by: workerId }])
+  const restoreQueue = await makeWorkerUtils({
+    connectionString: `postgresql://siso_poc_migrator:poc_migrator_local@${targetAddress}/${restoreDb}`,
+    schema: graphileSchema,
+  })
+  try {
+    // 元の Worker の終了を確認してから、復元先に残ったロックだけを解除する。
+    await restoreQueue.forceUnlockWorkers([workerId])
+  } finally {
+    await restoreQueue.release()
+  }
   await runOnce({
     connectionString: `postgresql://siso_poc_migrator:poc_migrator_local@${targetAddress}/${restoreDb}`,
     schema: graphileSchema,

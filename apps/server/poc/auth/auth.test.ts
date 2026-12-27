@@ -9,7 +9,7 @@ import { after, before, test } from 'node:test'
 import { and, eq } from 'drizzle-orm'
 import { openPocDatabase } from '../../src/db/poc-connection.ts'
 import { createPocAuth } from './auth.ts'
-import { account, invite, session, user } from './schema.ts'
+import { account, authorizationRun, invite, session, user } from './schema.ts'
 import { originalFiles, sources } from '../db/schema.ts'
 import { originalPath, publishOriginal, stageOriginal } from '../storage/originals.ts'
 
@@ -132,12 +132,18 @@ test('直接取得と招待発行はサーバーの権限判定に従う', async
   const path = 'originals/' + entry.id
   try {
     assert.equal((await request(path)).status, 401)
-    assert.equal((await request(path, { cookie: memberCookie })).status, 403)
+    assert.equal((await request(path, { cookie: memberCookie })).status, 404)
     const file = await request(path, { cookie: researcherCookie })
     assert.equal(file.status, 200)
     assert.equal(file.headers.get('cache-control'), 'private, no-store')
     assert.equal(file.headers.get('content-disposition'), 'attachment')
     assert.deepEqual(Buffer.from(await file.arrayBuffer()), bytes)
+    await db.update(sources).set({ visibility: 'owner' }).where(eq(sources.id, fixture.id))
+    assert.equal((await request(path, { cookie: researcherCookie })).status, 404)
+    assert.equal((await request(path, { cookie: ownerCookie })).status, 200)
+    await db.update(sources).set({ visibility: 'member' }).where(eq(sources.id, fixture.id))
+    assert.equal((await request(path, { cookie: memberCookie })).status, 200)
+    assert.equal((await request(path)).status, 401)
     await writeFile(originalPath(storageRoot, entry.id), Buffer.alloc(bytes.length))
     assert.equal((await request(path, { cookie: researcherCookie })).status, 503)
   } finally {
@@ -167,8 +173,7 @@ test('個別失効と利用停止がセッション、再ログイン、登録�
   }
   const queue = await makeWorkerUtils(worker)
   t.after(() => queue.release())
-  const runId = randomUUID()
-  const runActors = new Map<string, string>([[runId, principal.id]])
+  const [{ id: runId }] = await db.insert(authorizationRun).values({ actorId: principal.id }).returning()
   await queue.migrate()
   assert.equal(await auth.canReadOriginal(principal.id), true)
   await queue.addJob('t06_read', { runId })
@@ -184,9 +189,42 @@ test('個別失効と利用停止がセッション、再ログイン、登録�
   await runOnce({ ...worker, taskList: {
       t06_read: async (payload) => {
         const run = z.strictObject({ runId: z.uuid() }).parse(payload)
-        const actor = runActors.get(run.runId)
-        decisions.push(actor !== undefined && await auth.canReadOriginal(actor))
+        decisions.push(await auth.canStartRun(run.runId))
       },
   } })
   assert.deepEqual(decisions, [false])
+  assert.equal(await auth.completeRun(runId, '禁止された結果'), false)
+})
+
+test('Worker の開始後に権限を取り消すと永続 Run を確定できない', async (t) => {
+  const [principal] = await db.select().from(user).where(eq(user.username, owner.username))
+  const [denied, allowed] = await db.insert(authorizationRun)
+    .values([{ actorId: principal.id }, { actorId: principal.id }]).returning()
+  const options = {
+    connectionString: 'postgresql://siso_poc_migrator:poc_migrator_local@127.0.0.1:55432/siso_poc',
+    schema: 'graphile_worker_t06',
+    noHandleSignals: true,
+  }
+  const queue = await makeWorkerUtils(options)
+  t.after(() => queue.release())
+  await queue.migrate()
+  const outcomes: boolean[] = []
+  await queue.addJob('t06_finalize', { runId: denied.id })
+  await runOnce({ ...options, taskList: {
+    t06_finalize: async (payload) => {
+      const { runId } = z.strictObject({ runId: z.uuid() }).parse(payload)
+      assert.equal(await auth.canStartRun(runId), true)
+      await db.update(user).set({ role: 'member' }).where(eq(user.id, principal.id))
+      try {
+        outcomes.push(await auth.completeRun(runId, '禁止された結果'))
+      } finally {
+        await db.update(user).set({ role: 'owner' }).where(eq(user.id, principal.id))
+      }
+    },
+  } })
+  assert.deepEqual(outcomes, [false])
+  const [unchanged] = await db.select().from(authorizationRun).where(eq(authorizationRun.id, denied.id))
+  assert.equal(unchanged.result, null)
+  assert.equal(await auth.completeRun(allowed.id, '許可された結果'), true)
+  assert.equal(await auth.completeRun(allowed.id, '二重確定'), false)
 })

@@ -36,6 +36,20 @@
       "when": 1798331718647,
       "tag": "0004_auth_fixture",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798336140561,
+      "tag": "0005_auth_persistent_run",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798336358445,
+      "tag": "0006_source_visibility",
+      "breakpoints": true
     }
   ]
 }

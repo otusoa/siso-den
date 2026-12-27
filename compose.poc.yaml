@@ -54,7 +54,25 @@ services:
       timeout: 3s
       retries: 20
 
+  postgres-extensions-restore:
+    profiles: ["extensions-restore"]
+    build:
+      context: ./apps/server/poc/db
+      dockerfile: Dockerfile.extensions
+    environment:
+      POSTGRES_DB: siso_poc
+      POSTGRES_USER: siso_poc_admin
+      POSTGRES_PASSWORD: poc_admin_local
+    volumes:
+      - postgres-extensions-restore-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "siso_poc_admin", "-d", "siso_poc"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
 volumes:
   postgres-data:
   postgres-restore-data:
   postgres-extensions-data:
+  postgres-extensions-restore-data:

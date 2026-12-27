@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
 import { after, test } from 'node:test'
+import { randomUUID } from 'node:crypto'
+import { betterAuth } from 'better-auth'
+import { getMigrations } from 'better-auth/db/migration'
+import { username } from 'better-auth/plugins/username'
 import { Kysely, PostgresDialect, type Generated } from 'kysely'
 import { Pool } from 'pg'
 
@@ -15,6 +19,46 @@ const db = new Kysely<Tables>({
   }) }),
 }).withSchema('siso_poc')
 after(() => db.destroy())
+
+test('Kysely 経由の認証スキーマを更新しても既存アカウントと新規ユーザー名認証が動く', async (t) => {
+  const connectionString = 'postgresql://siso_poc_migrator:poc_migrator_local@127.0.0.1:55432/siso_poc'
+  const namespace = 't02_auth_' + randomUUID().replaceAll('-', '')
+  const admin = new Kysely({ dialect: new PostgresDialect({ pool: new Pool({ connectionString }) }) })
+  await admin.schema.createSchema(namespace).execute()
+  const candidate = new Kysely({ dialect: new PostgresDialect({
+    pool: new Pool({ connectionString, options: '-c search_path=' + namespace }),
+  }) })
+  t.after(async () => {
+    try {
+      await candidate.destroy()
+      await admin.schema.dropSchema(namespace).cascade().execute()
+    } finally { await admin.destroy() }
+  })
+  const options = {
+    database: { db: candidate, type: 'postgres' as const },
+    secret: randomUUID() + randomUUID(),
+    baseURL: 'https://siso-den.invalid',
+    telemetry: { enabled: false },
+    emailAndPassword: { enabled: true, autoSignIn: false },
+  }
+  await (await getMigrations(options)).runMigrations()
+  const before = betterAuth(options)
+  const password = 'PoC-only test password 016'
+  const oldUser = await before.api.signUpEmail({ body: {
+    name: '既存アカウント', email: 'old@siso-den.invalid', password,
+  } })
+  const upgraded = { ...options, plugins: [username()] }
+  await (await getMigrations(upgraded)).runMigrations()
+  const auth = betterAuth(upgraded)
+  const existing = await auth.api.signInEmail({ body: { email: 'old@siso-den.invalid', password } })
+  assert.equal(existing.user.id, oldUser.user.id)
+  await auth.api.signUpEmail({ body: { name: '新規', email: 'new@siso-den.invalid', username: 'new_poc', password } })
+  const signedIn = await auth.api.signInUsername({ body: { username: 'new_poc', password } })
+  assert.ok(signedIn.token)
+  const repeated = await getMigrations(upgraded)
+  assert.deepEqual(repeated.toBeCreated, [])
+  assert.deepEqual(repeated.toBeAdded, [])
+})
 
 test('Kysely でも同じ制約・トランザクション・競合判定が成立する', async () => {
   const { id } = await db.insertInto('sources').defaultValues().returning('id').executeTakeFirstOrThrow()
