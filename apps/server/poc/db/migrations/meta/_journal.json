@@ -22,6 +22,20 @@
       "when": 1798314946532,
       "tag": "0002_worker_recovery",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1798315251802,
+      "tag": "0003_storage_originals",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798331718647,
+      "tag": "0004_auth_fixture",
+      "breakpoints": true
     }
   ]
 }

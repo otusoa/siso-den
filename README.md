@@ -82,6 +82,32 @@ Graphile Worker 0.18.1 の既定設定では、通常停止とタスク完了が
 
 自動でロックが期限切れになるまでの待機、実環境での Worker 死活判定、外部処理の取消と送信結果不明時の扱いは、この PoC の検証範囲外です。
 
+### INT-T05 原典保存とバックアップ復元
+
+リポジトリ直下で実行します。テストは合成データとOSの一時ディレクトリを使います。同じファイルシステム上で一時ファイルのサイズと SHA-256 を照合し、確定先には上書きできないハードリンクを作ってからDB参照を保存します。
+
+```powershell
+docker compose -f compose.poc.yaml up -d --wait postgres
+pnpm --filter @siso-den/server exec drizzle-kit migrate --config=drizzle.poc.config.ts
+docker compose -f compose.poc.yaml exec -T postgres psql -v ON_ERROR_STOP=1 -U siso_poc_migrator -d siso_poc -f /poc/permissions.sql
+node --test --test-timeout=45000 apps/server/poc/storage/storage.test.ts
+```
+
+照合では一時ファイル、孤立ファイル、欠損、破損を区別します。復元試験では外部からの書き込みがない状態で `pg_dump` と原典ファイルを退避し、同じ PostgreSQL インスタンス内の空DBと、新しい保存先へ復元します。DB ロールは Compose で用意した検証用ロールを再利用します。稼働中の書き込みとの調整、別インスタンスへの移行、認可付きファイル配信は後続検証です。
+
+### INT-T06 認証・招待・認可
+
+INT-T02 の起動、マイグレーション、権限設定を済ませた検証用DBで実行します。
+
+```powershell
+node --test --test-timeout=25000 apps/server/poc/auth/auth.test.ts
+docker build --tag siso-den-phase1-poc:local .
+```
+
+Nitro の認証 PoC は `SISO_POC_DATABASE_URL`、`SISO_POC_AUTH_ORIGIN`、`SISO_POC_AUTH_SECRET` を設定したときに有効になります。空DBからの初期化では `SISO_POC_INITIAL_OWNER_USERNAME` と `SISO_POC_INITIAL_OWNER_PASSWORD` も指定します。
+
+合格条件ごとの判定と残作業は [Phase 1 基盤 PoC 記録](docs/phase-1-poc.md) に記載します。
+
 ## 自動掲載
 
 .env に OPENAI_API_KEY を設定して再起動する。OPENAI_MODEL で gpt-4.1-mini を変更可能。

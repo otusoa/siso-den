@@ -15,6 +15,13 @@ export const sources = poc.table('sources', {
   currentVersion: integer('current_version').notNull().default(1),
 })
 
+export const originalFiles = poc.table('original_files', {
+  id: uuid().primaryKey(),
+  sourceId: integer('source_id').notNull().references(() => sources.id, { onDelete: 'restrict' }),
+  size: integer().notNull(),
+  sha256: text().notNull(),
+})
+
 export const revisions = poc.table('revisions', {
   sourceId: integer('source_id').notNull().references(() => sources.id, { onDelete: 'restrict' }),
   version: integer().notNull(),

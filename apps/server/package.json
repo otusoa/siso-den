@@ -7,6 +7,7 @@
   },
   "dependencies": {
     "@siso-den/shared": "workspace:*",
+    "better-auth": "1.7.30",
     "drizzle-orm": "~0.45.4",
     "nitro": "^3.0.26122300",
     "pg": "^8.23.1",
