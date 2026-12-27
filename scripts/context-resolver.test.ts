@@ -8,7 +8,7 @@ import { createManifest, loadContext, main, resolveTask, validateContext } from 
 
 test('YAMLデータと依存関係が検証できる', () => {
   const context = loadContext()
-  assert.equal(context.index.documents.length, 28)
+  assert.equal(context.index.documents.length, 29)
 })
 
 test('重複した文書IDを拒否する', () => {

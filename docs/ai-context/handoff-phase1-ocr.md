@@ -4,6 +4,11 @@
 
 当面は[Track A](../roadmap-development.md)のOCR品質評価を優先する。[OCR-QA-01](../ocr-qa-01.md)は[合成史料PoC](../ocr-qa-01-poc.md)で部分確認済み。独立した反復と製品接続の検証が残る。設計正本は[Outlineのロードマップ](https://outline-wiki.pitamai.com/doc/1ai20261227-yS95lsx0ft)、既存INTグループの証拠と残条件は[PoC進捗の照合](../poc-progress-reconciliation.md)。
 
+> **2026-12-28 OCR-QA-07 製品統合の引き継ぎ（未コミット作業）**: `feat/ocr-ui` の作業ツリーに、原典・`ocr_raw`/`ocr_alto` からのサーバー側評価入力生成（`lib/ocr_evaluate_input.py`・`src/evaluation/input.ts`）、`ocr:evaluate` Task・`siso.register_ocr_evaluation_job`・専用評価HTTP API（`/api/evaluations/...` と `POST /api/sources/:id/evaluation-runs`）を実装済み。専用DB・`siso_app` 制限ロール・実Nitro/WorkerのE2E・単体テスト計6件、QA-06/AI PoC 15件、OCR Python 11件＋スモーク等が通過している。再開時は既存の変更を消さないこと（`git status` で差分を確認）。残課題と実測の再現手順は [OCR-QA-07 追記](../ocr-qa-07.md#2026-12-28-追記製品コードへの統合) を参照。要点は次のとおり:
+> - 実Provider通信・実課金は未実装（モックのみ）。`worker/index.ts` の既定モックは `SISO_EVALUATION_MOCK_ENABLED=true` のときだけ許可する。AI-Hの実許諾台帳・権利版管理とAI-Iの料金根拠・実Usage照合・予約滞留の運用回収が残る。
+> - 製品運用のWorker専用DBロール分離、`register-ocr-job.sql` の適用手順への組み込み、OSの強制終了からの復旧は未検証。UI・ルビ割注帰属・実史料の検出精度と独立校合による精度評価も未実施。
+> - `decisions.yml` とDBマイグレーションは変更していない。`ocr_evaluation` / `ocr_evaluation_review` を既存 `artifacts.kind` に置く現行表現の正式承認と、Wiki正本（Outline）での評価契約の追記要否は利用者に確認すること。
+
 1. 再開時にHEAD・作業ツリー・Wikiの最新版・`pnpm context:status`を確認する。登録済みPoCを実施する場合は対象IDのManifestを用意する。OCR-QA-01は設計タスクの識別子なので、既存PoCとして登録済みの扱いはしない。
 2. 初回評価PoCは現行OCR成果、合成標本、隔離環境で着手範囲を組み立てる。許可が必要な実史料・外部送信・課金を切り分け、事前に判定条件を確認する。実測は対象ID・環境・入力版・証拠・未確認事項を対応付ける。
 3. Track Bの作業は具体的な回帰・安全上の課題・Track Aの依存に応じて再開する。[組版・校訂UIの引き継ぎ](handoff-typesetting-ocr-editor.md)は該当領域の既存記録として参照し、当時のブランチ・未コミット状態・検証範囲は現行HEADで確かめる。

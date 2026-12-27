@@ -5,6 +5,13 @@ documents:
     title: AI向け状況把握マニュアル｜第1期設計の入口
     url: https://outline-wiki.pitamai.com/doc/ai1-PNe7gShRWP
     dependsOn: [ABSTRACT, INT, POC-GUIDE]
+  - id: SLICE-DESIGN
+    title: 垂直スライス詳細設計（第1期再設計・承認済み）
+    url: https://outline-wiki.pitamai.com/doc/1-4ru8R4e221
+    dependsOn: [AI-GUIDE]
+    status: active
+    kind: design
+    section: §1〜4（Run・Artifact・認可・校訂の製品契約）
   - id: ABSTRACT
     title: Abstract｜思想往来・第1期再設計の概要
     url: https://outline-wiki.pitamai.com/doc/abstract1-mqF8e79HWP

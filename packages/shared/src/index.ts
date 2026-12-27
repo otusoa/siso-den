@@ -193,3 +193,189 @@ export const adoptArtifactResponseSchema = z.object({
   }),
 })
 export type AdoptArtifactResponse = z.infer<typeof adoptArtifactResponseSchema>
+
+// ---- OCR品質評価（OCR-QA-07 製品統合・評価専用の読み取りAPI契約） ----
+// 画像Base64やAttempt内の送信前記録は公開DTOに含めない。
+
+export const evaluationRectSchema = z.tuple([
+  z.number().int().nonnegative(),
+  z.number().int().nonnegative(),
+  z.number().int().positive(),
+  z.number().int().positive(),
+])
+
+export const evaluationTargetRequestSchema = z.strictObject({
+  id: z.string().regex(/^[A-Za-z0-9_-]{1,80}$/).optional(),
+  page: z.number().int().positive(),
+  lineId: z.string().min(1).optional(),
+  rect: evaluationRectSchema.optional(),
+}).refine(value => (value.lineId === undefined) !== (value.rect === undefined), {
+  message: 'lineId または rect のどちらか一方を指定してください',
+})
+
+// 起動時に受け付けるのはID・ページ・座標指定のみ。画像やOCR文字列はサーバーが原典とALTOから生成する。
+export const createEvaluationRunRequestSchema = z.strictObject({
+  inputVersion: z.number().int().positive(),
+  originalFileId: z.uuid().optional(),
+  ocrRunId: z.uuid(),
+  budgetId: z.uuid(),
+  display: z.enum(['markers', 'outline']).default('markers'),
+  paddingX: z.number().int().min(0).max(200).default(24),
+  paddingY: z.number().int().min(0).max(200).default(12),
+  targets: z.array(evaluationTargetRequestSchema).min(1).max(50),
+})
+export type CreateEvaluationRunRequest = z.infer<typeof createEvaluationRunRequestSchema>
+
+export const publicEvaluationRegionSchema = z.object({
+  id: z.string(),
+  page: z.number().int(),
+  lineId: z.string().optional(),
+  altoBox: evaluationRectSchema.optional(),
+  rect: evaluationRectSchema,
+  text: z.string(),
+  textSha256: z.string(),
+  imageSha256: z.string(),
+  imageWidth: z.number().int(),
+  imageHeight: z.number().int(),
+  cropOrigin: z.tuple([z.number().int(), z.number().int()]),
+  cropSize: z.tuple([z.number().int(), z.number().int()]),
+  gutter: z.number().int(),
+  pageFromImageOffset: z.tuple([z.number().int(), z.number().int()]),
+  cropTargetRect: evaluationRectSchema,
+})
+export const publicEvaluationManifestSchema = z.object({
+  manifestVersion: z.literal(1),
+  promptVersion: z.string(),
+  sourceId: z.number().int(),
+  inputVersion: z.number().int(),
+  originalFileId: z.uuid(),
+  originalSha256: z.string(),
+  ocrRunId: z.uuid(),
+  rawArtifactId: z.uuid(),
+  rawBodySha256: z.string(),
+  altoArtifactId: z.uuid(),
+  altoBodySha256: z.string(),
+  budgetId: z.uuid(),
+  display: z.enum(['markers', 'outline']),
+  paddingX: z.number().int(),
+  paddingY: z.number().int(),
+  coordinateBasis: z.literal('rendered_page_pixels'),
+  pages: z.array(z.object({
+    page: z.number().int(),
+    width: z.number().int(),
+    height: z.number().int(),
+    pageSizePoints: z.tuple([z.number(), z.number()]),
+    rotation: z.number().int(),
+    renderScale: z.number(),
+    effectiveDpi: z.number(),
+  })),
+  payloadHash: z.string(),
+  regions: z.array(publicEvaluationRegionSchema),
+})
+export type PublicEvaluationManifestDto = z.infer<typeof publicEvaluationManifestSchema>
+
+export const evaluationAttemptSummarySchema = z.object({
+  id: z.uuid(),
+  seq: z.number().int(),
+  provider: z.string(),
+  outcome: z.string(),
+  usageUnits: z.number().int(),
+  costCents: z.number().int(),
+  createdAt: z.string(),
+})
+export const evaluationRunDetailDtoSchema = z.object({
+  run: runDtoSchema,
+  manifest: publicEvaluationManifestSchema.nullable(),
+  attempts: z.array(evaluationAttemptSummarySchema),
+  evaluationArtifactIds: z.array(z.uuid()),
+  failureCode: z.string().nullable(),
+})
+export type EvaluationRunDetailDto = z.infer<typeof evaluationRunDetailDtoSchema>
+
+export const evaluationFindingEntrySchema = z.object({
+  regionId: z.string(),
+  page: z.number().int(),
+  id: z.string(),
+  kind: z.enum(['no_issue', 'issue', 'unreadable']),
+  evidence: z.string(),
+  rect: evaluationRectSchema.optional(),
+  reportedRect: evaluationRectSchema.optional(),
+  range: z.tuple([z.number().int(), z.number().int()]).optional(),
+  issue: z.enum(['omission', 'substitution', 'insertion', 'annotation', 'layout']).optional(),
+  candidates: z.array(z.string()).optional(),
+})
+export type EvaluationFindingEntry = z.infer<typeof evaluationFindingEntrySchema>
+
+export const evaluationReviewDtoSchema = z.object({
+  id: z.uuid(),
+  regionId: z.string(),
+  findingId: z.string(),
+  judgment: z.enum(['confirmed', 'held', 'dismissed']),
+  evidence: z.string(),
+  createdAt: z.string(),
+  isOwn: z.boolean(),
+})
+export type EvaluationReviewDto = z.infer<typeof evaluationReviewDtoSchema>
+
+export const recordEvaluationReviewRequestSchema = z.strictObject({
+  regionId: z.string().min(1),
+  findingId: z.string().min(1),
+  judgment: z.enum(['confirmed', 'held', 'dismissed']),
+  evidence: z.string().trim().min(1).max(2000),
+})
+export type RecordEvaluationReviewRequest = z.infer<typeof recordEvaluationReviewRequestSchema>
+
+export const evaluationArtifactDetailDtoSchema = z.object({
+  artifact: z.object({
+    id: z.uuid(),
+    runId: z.uuid().nullable(),
+    sourceId: z.number().int(),
+    outputVersion: z.number().int(),
+    seq: z.number().int(),
+    kind: z.string(),
+    createdAt: z.string(),
+  }),
+  lineage: z.object({
+    sourceId: z.number().int(),
+    inputVersion: z.number().int(),
+    outputVersion: z.number().int(),
+    originalFileId: z.uuid(),
+    originalSha256: z.string(),
+    ocrRunId: z.uuid(),
+    rawArtifactId: z.uuid(),
+    altoArtifactId: z.uuid(),
+    budgetId: z.uuid(),
+  }),
+  manifest: publicEvaluationManifestSchema,
+  coordinateBasis: z.string(),
+  coverage: z.object({
+    targeted: z.number().int(),
+    evaluated: z.number().int(),
+    unreadable: z.number().int(),
+    notRun: z.number().int(),
+    invalid: z.number().int(),
+  }),
+  regions: z.array(z.object({
+    regionId: z.string(),
+    state: z.string(),
+    partialIssue: z.boolean(),
+    findings: z.array(z.object({
+      id: z.string(),
+      kind: z.string(),
+      evidence: z.string(),
+      rect: evaluationRectSchema.optional(),
+      reportedRect: evaluationRectSchema.optional(),
+      range: z.tuple([z.number().int(), z.number().int()]).optional(),
+      issue: z.string().optional(),
+      candidates: z.array(z.string()).optional(),
+    })),
+  })),
+  findings: z.array(evaluationFindingEntrySchema),
+  unreadableFindings: z.array(evaluationFindingEntrySchema),
+  partialIssues: z.array(z.object({
+    regionId: z.string(),
+    findings: z.array(evaluationFindingEntrySchema),
+  })),
+  reviews: z.array(evaluationReviewDtoSchema),
+})
+export type EvaluationArtifactDetailDto = z.infer<typeof evaluationArtifactDetailDtoSchema>

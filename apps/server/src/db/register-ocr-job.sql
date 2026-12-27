@@ -23,4 +23,25 @@ $$;
 REVOKE ALL ON FUNCTION siso.register_ocr_job(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION siso.register_ocr_job(uuid) TO siso_app;
 
+-- OCR品質評価（OCR-QA-07）: 固定Task 'ocr:evaluate'・Run IDのみのpayloadで、保留中の ocr_evaluate Run にだけ登録する
+CREATE OR REPLACE FUNCTION siso.register_ocr_evaluation_job(run_id uuid)
+RETURNS bigint
+LANGUAGE sql
+STRICT
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT (graphile_worker.add_job(
+    'ocr:evaluate',
+    payload := pg_catalog.json_build_object('runId', run_id),
+    max_attempts := 3,
+    job_key := pg_catalog.format('ocr_evaluate:%s', run_id)
+  )).id
+  FROM siso.runs
+  WHERE id = run_id AND kind = 'ocr_evaluate' AND status = 'pending';
+$$;
+
+REVOKE ALL ON FUNCTION siso.register_ocr_evaluation_job(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION siso.register_ocr_evaluation_job(uuid) TO siso_app;
+
 COMMIT;

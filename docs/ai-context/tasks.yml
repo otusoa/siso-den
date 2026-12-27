@@ -74,7 +74,9 @@ tasks:
     conditionalDocuments: []
   - id: OCR-QA-07
     title: OCR品質評価の原典・ALTOと製品実行経路の接続検証
+    summary: 2026-12-28に製品コード統合（サーバー側入力生成・ocr:evaluate Task・評価HTTP API）を実装し専用DBで検証済み。実Provider通信・課金と運用上の権限分離は残存。詳細は docs/ocr-qa-07.md の追記を参照。
     requiredDocuments:
+      - { id: SLICE-DESIGN, reason: 評価Run・成果・閲覧認可・校訂境界の承認済み製品契約を確認するため。 }
       - { id: AI-GUIDE, reason: 検証範囲と設計の承認条件。 }
       - { id: INT, reason: RunとJobの責務分離。 }
       - { id: OCR, reason: 原典とALTOの座標・不変性。 }

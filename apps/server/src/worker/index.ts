@@ -4,6 +4,8 @@ import { makeWorkerUtils, run } from 'graphile-worker'
 import { Pool } from 'pg'
 import { getOcrConfig } from '../ocr/config.ts'
 import { createOcrTask } from './ocr-task.ts'
+import { createEvaluationTask } from './evaluation-task.ts'
+import { createLocalEvaluationMock } from './evaluation-mock.ts'
 
 // 製品 OCR Worker の起動エントリ。
 // 実行方法: node --env-file-if-exists=.env apps/server/src/worker/index.ts
@@ -46,10 +48,12 @@ const runner = await run({
   preset: { worker: { completeJobBatchDelay: 0 } },
   taskList: {
     'ocr:run': createOcrTask({ pool: taskPool, storageRoot, config }),
+    // 実Providerとは通信しないローカルモック。明示的に SISO_EVALUATION_MOCK_ENABLED=true の場合のみ送信を許可する
+    'ocr:evaluate': createEvaluationTask({ pool: taskPool, mock: createLocalEvaluationMock() }),
   },
 })
 
-console.log('OCR Worker を起動しました（task: ocr:run）')
+console.log('OCR Worker を起動しました（task: ocr:run, ocr:evaluate）')
 let stopping = false
 async function shutdown() {
   if (stopping) return

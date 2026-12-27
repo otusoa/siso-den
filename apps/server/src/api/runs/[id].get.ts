@@ -41,6 +41,8 @@ export default defineHandler(async (event) => {
     ...toRunDto(found.run),
     attempts: rows.map((row) => ({
       ...row,
+      // 評価Runの内部記録（送信前記録・来歴JSON）は公開Run詳細では返さない
+      result: found.run.kind === 'ocr_evaluate' ? null : row.result,
       createdAt: row.createdAt.toISOString(),
     })),
   })

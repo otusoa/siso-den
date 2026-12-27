@@ -1,0 +1,709 @@
+import assert from 'node:assert/strict'
+import { spawn, execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createServer } from 'node:net'
+import { fileURLToPath } from 'node:url'
+import { test } from 'node:test'
+import type { EvaluationRunDetailDto } from '@siso-den/shared'
+import { setTimeout as delay } from 'node:timers/promises'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { migrate } from 'drizzle-orm/node-postgres/migrator'
+import { makeWorkerUtils, run, type Task } from 'graphile-worker'
+import { Pool } from 'pg'
+import { getOcrConfig } from '../ocr/config.ts'
+import { hashFileSha256 } from '../ocr/engine.ts'
+import { discardStagedOriginal, publishOriginal, stageOriginal } from '../storage/originals.ts'
+import { createEvaluationTask, type EvaluationMockBoundary } from '../worker/evaluation-task.ts'
+import { createLocalEvaluationMock } from '../worker/evaluation-mock.ts'
+import { readEvaluation } from './results.ts'
+
+// DB未接続の環境でも実行できる所見正規化・既定モックの単体検証
+test('所見の範囲外rectのreportedRect分離・異常所見の拒否・既定モックの照合', async () => {
+  const geometry = [{ id: 'r1', rect: [20, 20, 80, 30] as [number, number, number, number], lineId: 'line_1', text: '葛字' }]
+  const mixed = JSON.stringify([{
+    regionId: 'r1', state: 'evaluated',
+    findings: [
+      { id: 'ok', kind: 'issue', issue: 'substitution', evidence: '正常な所見', rect: [20, 20, 40, 30] },
+      { id: 'far', kind: 'unreadable', evidence: '範囲外の申告位置', rect: [990, 990, 12, 12] },
+    ],
+  }])
+  const evaluated = readEvaluation(mixed, geometry)
+  assert.equal(evaluated[0].state, 'evaluated')
+  assert.equal(evaluated[0].findings.length, 2)
+  assert.deepEqual(evaluated[0].findings[0].rect, [20, 20, 40, 30])
+  assert.equal(evaluated[0].findings[1].rect, undefined)
+  assert.deepEqual(evaluated[0].findings[1].reportedRect, [990, 990, 12, 12])
+  // 範囲外へ退避した後も、判読不能所見への候補付与などの契約違反は領域を invalid_response にする
+  const invalidFindings = JSON.stringify([{ regionId: 'r1', state: 'evaluated', findings: [{ id: 'bad', kind: 'unreadable', evidence: 'x', candidates: ['字'] }] }])
+  assert.equal(readEvaluation(invalidFindings, geometry)[0].state, 'invalid_response')
+
+  // 既定モック: 同一プロセス内の完了結果を reconcile で復元し、未完了の transferId は lost
+  const localMock = createLocalEvaluationMock()
+  const called = await localMock.call(JSON.stringify({ regions: [{ id: 'r1' }] }), 'transfer-1')
+  const reconciled = await localMock.reconcile('transfer-1')
+  assert.deepEqual(reconciled, called)
+  assert.equal(await localMock.reconcile('missing-transfer'), 'lost')
+})
+
+const adminUrl = process.env.SISO_QA07_DB_URL
+const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url))
+const webRoot = fileURLToPath(new URL('../../../web', import.meta.url))
+const migrationsFolder = fileURLToPath(new URL('../db/migrations', import.meta.url))
+
+async function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer()
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      const port = typeof address === 'object' && address ? address.port : 0
+      server.close(() => resolve(port))
+    })
+  })
+}
+
+const jsonHeaders = (origin: string, cookie?: string) => ({
+  'content-type': 'application/json',
+  origin,
+  ...(cookie ? { cookie } : {}),
+})
+
+// 実DB・実Nitro HTTP・実Graphile Workerで、原典/ALTOからの入力生成からAPI取得・校訂境界までを検証する。
+// 指定専用DB（ローカルかつDB名 siso_qa07 始まり）以外では絶対に実行しない。
+test('OCR-QA-07 製品統合 E2E', { skip: !adminUrl, timeout: 480_000 }, async (t) => {
+  const parsedUrl = new URL(adminUrl!)
+  assert.ok(['localhost', '127.0.0.1', '[::1]'].includes(parsedUrl.hostname), 'localhost専用DBのみ許可')
+  assert.match(parsedUrl.pathname, /^\/siso_qa07[a-z0-9_]*$/, '専用DB名 siso_qa07* のみ許可')
+  assert.ok(!parsedUrl.search, '接続先クエリ文字列は指定しない')
+
+  const adminPool = new Pool({ connectionString: adminUrl, max: 6 })
+  const tempDirs: string[] = []
+  const storageRoot = await mkdtemp(join(tmpdir(), 'siso-qa07-storage-'))
+  tempDirs.push(storageRoot)
+  let viteProcess: ReturnType<typeof spawn> | undefined
+  let workerRunner: Awaited<ReturnType<typeof run>> | undefined
+
+  t.after(async () => {
+    await workerRunner?.stop().catch(() => {})
+    await adminPool.end().catch(() => {})
+    if (viteProcess?.pid) {
+      if (process.platform === 'win32') {
+        try { execFileSync('taskkill', ['/PID', String(viteProcess.pid), '/T', '/F'], { stdio: 'ignore' }) } catch { /* 終了済み */ }
+      } else viteProcess.kill('SIGKILL')
+    }
+    for (const dir of tempDirs) await rm(dir, { recursive: true, force: true }).catch(() => {})
+  })
+
+  // 専用DBのスキーマ初期化（空に近い状態からマイグレーションを適用）
+  await adminPool.query('drop schema if exists siso cascade; drop schema if exists graphile_worker cascade; drop schema if exists drizzle cascade;')
+  await adminPool.query(`
+    do $$ begin
+      if not exists (select from pg_roles where rolname = 'siso_app') then create role siso_app nologin; end if;
+      if not exists (select from pg_roles where rolname = 'siso_qa07_login') then
+        create role siso_qa07_login login password 'siso_qa07_local';
+      end if;
+    end $$;
+    alter role siso_qa07_login with login password 'siso_qa07_local';
+    grant siso_app to siso_qa07_login;
+  `)
+  await migrate(drizzle(adminPool), { migrationsFolder })
+  const workerUtils = await makeWorkerUtils({ connectionString: adminUrl, schema: 'graphile_worker' })
+  await workerUtils.migrate()
+  await workerUtils.release()
+  await adminPool.query(await readFile(new URL('../db/permissions.sql', import.meta.url), 'utf8'))
+  await adminPool.query(await readFile(new URL('../db/register-ocr-job.sql', import.meta.url), 'utf8'))
+
+  const roleUrl = new URL(adminUrl!)
+  roleUrl.username = 'siso_qa07_login'
+  roleUrl.password = 'siso_qa07_local'
+  const restrictedAppPool = new Pool({ connectionString: `${roleUrl.toString()}?options=${encodeURIComponent('-c role=siso_app')}`, max: 4 })
+  t.after(() => restrictedAppPool.end())
+  const privilege = (await restrictedAppPool.query(
+    `select current_user as role, has_schema_privilege(current_user, 'graphile_worker', 'USAGE') as queue_access,
+            has_column_privilege(current_user, 'siso.artifacts', 'body', 'UPDATE') as body_update`,
+  )).rows[0]
+  assert.deepEqual(privilege, { role: 'siso_app', queue_access: false, body_update: false })
+
+  // 検証用の合成PDF・生XML・ALTO（製品OCRと同じ描画倍率・XSD変換を使用。外部送信なし）
+  const fixtureScript = join(storageRoot, 'make_fixture.py')
+  await writeFile(fixtureScript, `
+import sys, json
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from hashlib import sha256
+from io import BytesIO
+from contextlib import closing
+import pypdfium2 as pdfium
+from PIL import Image, ImageDraw
+from ocr_alto import convert_bytes, schema_from_files
+out = Path(sys.argv[2])
+img = Image.new('RGB', (300, 400), 'white')
+d = ImageDraw.Draw(img)
+d.rectangle((20, 20, 100, 50), fill='black')
+d.rectangle((20, 80, 120, 110), fill='gray')
+buf = BytesIO()
+img.save(buf, format='PDF', resolution=300)
+with closing(pdfium.PdfDocument(buf.getvalue())) as pdf:
+    pdf.save(out / 'fixture.pdf')
+schema = schema_from_files(Path(sys.argv[3]) / 'alto-4-4.xsd', Path(sys.argv[3]) / 'xlink.xsd')
+with closing(pdfium.PdfDocument(str(out / 'fixture.pdf'))) as pdf:
+    p = pdf[0]
+    size = p.get_size()
+    scale = min(300 / 72, 4000 / max(size))
+    with closing(p.render(scale=scale)) as bm:
+        rendered = bm.to_pil().convert('RGB')
+    w, h = rendered.size
+    p.close()
+raw = ('<OCRDATASET><PAGE WIDTH="%d" HEIGHT="%d">'
+       '<LINE X="20" Y="20" WIDTH="80" HEIGHT="30" ORDER="1" STRING="葛字"/>'
+       '<LINE X="20" Y="80" WIDTH="100" HEIGHT="30" ORDER="2" STRING="神理"/>'
+       '</PAGE></OCRDATASET>') % (w, h)
+raw_b = raw.encode()
+alto_b, _ = convert_bytes(raw_b, 1, True, schema)
+alto = alto_b.decode()
+out.joinpath('fixture.json').write_text(json.dumps({
+    'width': w, 'height': h, 'renderScale': scale, 'vertical': True,
+    'rawXml': raw_b.decode(), 'rawSha256': sha256(raw_b).hexdigest(),
+    'altoXml': alto, 'altoSha256': sha256(alto_b).hexdigest(),
+}), encoding='utf-8')
+`, 'utf8')
+  const config = getOcrConfig()
+  execFileSync(config.python, [fixtureScript, join(repoRoot, 'lib'), storageRoot, join(repoRoot, '.data', 'xsd')], { timeout: 60_000 })
+  const fixture = JSON.parse(await readFile(join(storageRoot, 'fixture.json'), 'utf8')) as {
+    width: number; height: number; renderScale: number; vertical: boolean
+    rawXml: string; rawSha256: string; altoXml: string; altoSha256: string
+  }
+  const pdfPath = join(storageRoot, 'fixture.pdf')
+  const pdfBytes = await readFile(pdfPath)
+  const pdfSha = await hashFileSha256(pdfPath)
+
+  // サーバー起動（.env を読まず専用DB・専用ストレージ・制限ロール接続URLだけを渡す）
+  const port = await freePort()
+  const origin = `http://127.0.0.1:${port}`
+  const authSecret = 'qa07-local-test-secret-key-0123456789abcdef'
+  const roleAppUrl = `${roleUrl.toString()}?options=${encodeURIComponent('-c role=siso_app')}`
+  viteProcess = spawn(process.execPath, [join(webRoot, 'node_modules', 'vite', 'bin', 'vite.js'), '--host', '127.0.0.1', '--port', String(port), '--strictPort', '--bypass-lock'], {
+    cwd: webRoot,
+    env: {
+      PATH: process.env.PATH,
+      SystemRoot: process.env.SystemRoot,
+      TEMP: process.env.TEMP,
+      TMP: process.env.TMP,
+      USERPROFILE: process.env.USERPROFILE,
+      NODE_ENV: 'development',
+      SISO_DATABASE_URL: roleAppUrl,
+      SISO_AUTH_ORIGIN: origin,
+      SISO_AUTH_SECRET: authSecret,
+      SISO_STORAGE_ROOT: storageRoot,
+      SISO_OCR_PYTHON: config.python,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let serverLog = ''
+  viteProcess.stdout?.on('data', chunk => { serverLog = (serverLog + String(chunk)).slice(-8000) })
+  viteProcess.stderr?.on('data', chunk => { serverLog = (serverLog + String(chunk)).slice(-8000) })
+
+  for (let i = 0; i < 240; i++) {
+    try {
+      const res = await fetch(`${origin}/api/health`)
+      if (res.status === 200) break
+    } catch { /* 起動待ち */ }
+    if (i === 239) throw new Error(`Nitro起動待機タイムアウト: ${serverLog.slice(-1500)}`)
+    await delay(500)
+  }
+
+  const api = async (path: string, init: RequestInit = {}, cookie?: string) => {
+    const headers = { ...(init.headers as Record<string, string> | undefined) }
+    if (init.body && !headers['content-type']) headers['content-type'] = 'application/json'
+    if (init.method && init.method !== 'GET') headers.origin = origin
+    if (cookie) headers.cookie = cookie
+    const res = await fetch(origin + path, { ...init, headers })
+    const text = await res.text()
+    let body: unknown
+    try { body = JSON.parse(text) } catch { body = text }
+    return { status: res.status, body }
+  }
+  const post = (path: string, data: unknown, cookie?: string) =>
+    api(path, { method: 'POST', body: JSON.stringify(data) }, cookie)
+
+  // Better Auth の認証ロジックでユーザーを作成し、ログインAPIのレート制限にかからないサーバー側APIでセッションを発行する
+  const password = 'Qa07ProductPassword!'
+  const { createAuth } = await import('../auth/auth.ts')
+  const adminAuth = createAuth(drizzle(adminPool), { origin, secret: authSecret })
+  async function registerUser(name: string, role: string) {
+    const email = `${name}-${randomUUID().slice(0, 8)}@example.invalid`
+    const signedUp = await adminAuth.api.signUpEmail({ body: { name, email, password } })
+    const id = signedUp.user.id
+    await adminPool.query('update siso.auth_user set role = $2, email_verified = true where id = $1', [id, role])
+    const signIn = await adminAuth.api.signInEmail({ body: { email, password }, asResponse: true })
+    assert.equal(signIn.status, 200)
+    const cookie = (signIn.headers.getSetCookie?.() ?? []).map(value => value.split(';')[0]).join('; ')
+    assert.ok(cookie, 'セッションCookieが発行されていること')
+    return { id, email, cookie }
+  }
+
+  const researcher = await registerUser('researcher', 'researcher')
+  const owner = await registerUser('owner', 'owner')
+  const member = await registerUser('member', 'member')
+  const revocable = await registerUser('revocable', 'researcher')
+
+  async function seedOcrSource(title: string, visibility: 'member' | 'researcher' | 'owner',
+    fileMeta: { filename?: string; mimeType?: string } = {}) {
+    const sourceId = (await adminPool.query<{ id: number }>(
+      'insert into siso.sources (title, visibility, current_version) values ($1, $2, 1) returning id',
+      [title, visibility],
+    )).rows[0].id
+    await adminPool.query('insert into siso.source_revisions (source_id, version, body) values ($1, 1, $2), ($1, 2, $3)',
+      [sourceId, `${title}の原文本文`, `${title}の次版本文`])
+    const entry = await stageOriginal(storageRoot, pdfBytes)
+    await publishOriginal(storageRoot, entry)
+    await discardStagedOriginal(storageRoot, entry)
+    await adminPool.query(
+      `insert into siso.original_files (id, source_id, version, filename, size, sha256, mime_type)
+       values ($1, $2, 1, $3, $4, $5, $6)`,
+      [entry.id, sourceId, fileMeta.filename ?? 'synthetic.pdf', entry.size, entry.sha256, fileMeta.mimeType ?? 'application/pdf'],
+    )
+    const common = {
+      engine: 'ndlocr-lite', engineVersion: '2.0.0', device: 'cpu',
+      inputOriginalFileId: entry.id, inputSha256: entry.sha256,
+    }
+    const rawBody = { ...common, pages: [{ page: 1, xml: fixture.rawXml, sha256: fixture.rawSha256 }] }
+    const altoBody = {
+      ...common, format: 'alto-4.4', schemaVersion: '4.4', coordinateBasis: 'rendered_page_pixels',
+      pages: [{
+        page: 1, xml: fixture.altoXml, sha256: fixture.altoSha256, width: fixture.width, height: fixture.height,
+        vertical: fixture.vertical, renderScale: fixture.renderScale, lineCount: 2, text: '葛字神理',
+      }],
+    }
+    const ocrRunId = (await adminPool.query<{ id: string }>(
+      `insert into siso.runs (kind, source_id, input_version, original_file_id, created_by, status, finalized_at)
+       values ('ocr', $1, 1, $2, $3, 'succeeded', now()) returning id`,
+      [sourceId, entry.id, researcher.id],
+    )).rows[0].id
+    const inserted = (await adminPool.query<{ id: string; kind: string }>(
+      `insert into siso.artifacts (source_id, output_version, seq, run_id, kind, body)
+       values ($1, 1, 1, $2, 'ocr_raw', $3::jsonb), ($1, 1, 2, $2, 'ocr_alto', $4::jsonb)
+       returning id, kind`,
+      [sourceId, ocrRunId, JSON.stringify(rawBody), JSON.stringify(altoBody)],
+    )).rows
+    return {
+      sourceId, originalFileId: entry.id, ocrRunId,
+      rawId: inserted.find(row => row.kind === 'ocr_raw')!.id,
+      altoId: inserted.find(row => row.kind === 'ocr_alto')!.id,
+      rawBody, altoBody,
+    }
+  }
+
+  const main = await seedOcrSource('評価対象史料A', 'researcher')
+  const privateSource = await seedOcrSource('オーナー限定史料B', 'owner')
+  const memberSource = await seedOcrSource('一般史料M', 'member')
+  const octetPdfSource = await seedOcrSource('拡張子判定史料', 'researcher', { filename: 'sample.PDF', mimeType: 'application/octet-stream' })
+
+  const budgetId = (await adminPool.query<{ id: string }>(
+    "insert into siso.budgets (label, limit_cents) values ('QA-07 mock budget', 500) returning id",
+  )).rows[0].id
+
+  // モックProvider境界（制御可能・実通信なし）
+  const mockCalls: { payload: string; transferId: string }[] = []
+  const storedResults = new Map<string, string>()
+  const reconciledIds: string[] = []
+  let maySendAllowed = true
+  let maySendHook: ((call: number) => string | false) | undefined
+  let maySendCalls = 0
+  let beforeMockReturn: (() => Promise<void>) | undefined
+  let loseOnReconcile = false
+  let mode: 'success' | 'unknown_once' = 'success'
+
+  const resultForPayload = (payload: string) => {
+    const parsed = JSON.parse(payload) as { regions: { id: string; text: string }[] }
+    return JSON.stringify(parsed.regions.map((region, index) => {
+      if (index > 0) return { regionId: region.id, state: 'evaluated', findings: [{ id: `ok_${index}`, kind: 'no_issue', evidence: '一致' }] }
+      return {
+        regionId: region.id,
+        state: 'evaluated',
+        findings: [
+          {
+            id: 'issue_1', kind: 'issue', issue: 'substitution', evidence: '字形が原典と異なる', rect: [20, 20, 80, 30],
+            range: [0, 1], candidates: ['葛'],
+          },
+          // 座標を復元できないため rect は付けず、AI申告位置 reportedRect のみに保持する
+          { id: 'hold_1', kind: 'unreadable', evidence: '行端がかすれて判読不能', reportedRect: [990, 990, 12, 12] },
+        ],
+      }
+    }))
+  }
+
+  const mock: EvaluationMockBoundary = {
+    id: 'qa07-product-mock', version: 'v1', costCents: 5,
+    async maySend() {
+      maySendCalls += 1
+      if (maySendHook) return maySendHook(maySendCalls)
+      return maySendAllowed ? 'rights-v1' : false
+    },
+    async call(payload, transferId) {
+      mockCalls.push({ payload, transferId })
+      const result = resultForPayload(payload)
+      storedResults.set(transferId, result)
+      if (beforeMockReturn) { const hook = beforeMockReturn; beforeMockReturn = undefined; await hook() }
+      if (mode === 'unknown_once') { mode = 'success'; return { unknown: true } }
+      return { usageUnits: 2, result }
+    },
+    async reconcile(transferId) {
+      reconciledIds.push(transferId)
+      if (loseOnReconcile) return 'lost'
+      const result = storedResults.get(transferId)
+      return result ? { usageUnits: 2, result } : 'lost'
+    },
+  }
+
+  const startRunner = async () => {
+    const runner = await run({
+      connectionString: adminUrl!, schema: 'graphile_worker', concurrency: 1, pollInterval: 100,
+      noHandleSignals: true, preset: { worker: { completeJobBatchDelay: 0 } },
+      taskList: { 'ocr:evaluate': createEvaluationTask({ pool: restrictedAppPool, mock }) },
+    })
+    return runner
+  }
+  workerRunner = await startRunner()
+
+  const runDetail = async (runId: string, cookie = researcher.cookie) => api(`/api/evaluations/runs/${runId}`, {}, cookie)
+  const artifactDetail = async (artifactId: string, suffix = '', cookie = researcher.cookie) =>
+    api(`/api/evaluations/artifacts/${artifactId}${suffix}`, {}, cookie)
+
+  async function waitRunSucceeded(runId: string, cookie = researcher.cookie) {
+    for (let i = 0; i < 150; i++) {
+      const res = await runDetail(runId, cookie)
+      assert.equal(res.status, 200, JSON.stringify(res.body))
+      const detail = res.body as EvaluationRunDetailDto
+      if (detail.run.status === 'succeeded') return detail
+      if (detail.run.status === 'failed') throw new Error(`Run failed: ${JSON.stringify(detail)}`)
+      await delay(200)
+    }
+    throw new Error(`Run did not succeed in time: ${runId}`)
+  }
+
+  const shared = { runId: '', artifactId: '' }
+
+  await t.test('入力生成→制限ロールJob登録→Graphile Worker→HTTP取得の一貫経路', async () => {
+    // クライアントの画像・文字列の直接指定は拒否する
+    const forged = await post(`/api/sources/${main.sourceId}/evaluation-runs`, {
+      inputVersion: 1, ocrRunId: main.ocrRunId, budgetId,
+      targets: [{ lineId: 'line_1', imageBase64: 'YQ==', text: '偽装' }],
+    }, researcher.cookie)
+    assert.equal(forged.status, 400)
+
+    // 別版の inputVersion、別史料の OCR Run は拒否
+    assert.equal((await post(`/api/sources/${main.sourceId}/evaluation-runs`, {
+      inputVersion: 2, ocrRunId: main.ocrRunId, budgetId, targets: [{ page: 1, lineId: 'line_1' }],
+    }, researcher.cookie)).status, 404)
+    assert.equal((await post(`/api/sources/${main.sourceId}/evaluation-runs`, {
+      inputVersion: 1, ocrRunId: privateSource.ocrRunId, budgetId, targets: [{ page: 1, lineId: 'line_1' }],
+    }, researcher.cookie)).status, 404)
+    // 範囲外矩形・存在しない行の拒否
+    assert.equal((await post(`/api/sources/${main.sourceId}/evaluation-runs`, {
+      inputVersion: 1, ocrRunId: main.ocrRunId, budgetId, targets: [{ page: 1, rect: [280, 380, 50, 50] }],
+    }, researcher.cookie)).status, 400)
+    assert.equal((await post(`/api/sources/${main.sourceId}/evaluation-runs`, {
+      inputVersion: 1, ocrRunId: main.ocrRunId, budgetId, targets: [{ page: 1, lineId: 'line_999' }],
+    }, researcher.cookie)).status, 400)
+
+    // 正常起動（HTTP 201）→ Run と Job の同一Tx登録（payload は runId のみ）
+    const created = await post(`/api/sources/${main.sourceId}/evaluation-runs`, {
+      inputVersion: 1, ocrRunId: main.ocrRunId, budgetId, display: 'markers',
+      targets: [
+        { id: 'target_line', page: 1, lineId: 'line_1' },
+        { id: 'target_missing', page: 1, rect: [150, 200, 40, 30] },
+      ],
+    }, researcher.cookie)
+    assert.equal(created.status, 201, JSON.stringify(created.body))
+    const runId = (created.body as { id: string }).id
+    const done = await waitRunSucceeded(runId)
+    assert.equal(done.evaluationArtifactIds.length, 1)
+    assert.equal(done.manifest?.regions.length, 2)
+    assert.equal(done.manifest?.display, 'markers')
+    const lineRegion = done.manifest!.regions[0]
+    assert.deepEqual(lineRegion.altoBox, [20, 20, 80, 30])
+    assert.deepEqual(lineRegion.rect, [20, 20, 80, 30])
+    assert.equal(lineRegion.text, '葛字')
+    assert.equal(done.attempts.length, 1)
+    assert.equal(done.attempts[0].outcome, 'settled')
+    assert.equal(JSON.stringify(done).includes('imageBase64'), false)
+
+    // DB上でも runs.result は完了時に null になり、Artifactに画像Base64がないこと
+    const runRow = (await adminPool.query('select status, result from siso.runs where id = $1', [runId])).rows[0]
+    assert.equal(runRow.result, null)
+    const artifactId = done.evaluationArtifactIds[0]
+    const artifactRow = (await adminPool.query('select kind, body::text body_text from siso.artifacts where id = $1', [artifactId])).rows[0]
+    assert.equal(artifactRow.kind, 'ocr_evaluation')
+    assert.ok(!artifactRow.body_text.includes('imageBase64'))
+
+    // 実際にモックへ渡った画像・文字列がサーバー生成の切り抜きと一致し、画像ハッシュが保持されている
+    assert.ok(mockCalls.length >= 1)
+    const sent = JSON.parse(mockCalls[mockCalls.length - 1].payload) as { regions: { id: string; imageSha256: string; text: string }[] }
+    assert.equal(sent.regions[0].imageSha256, lineRegion.imageSha256)
+    assert.equal(sent.regions[0].text, lineRegion.text)
+
+    // 評価Artifact詳細API: 指摘一覧・判読保留・部分疑義・位置未確定・来歴
+    const detailRes = await artifactDetail(artifactId)
+    assert.equal(detailRes.status, 200)
+    const detail = detailRes.body as Record<string, any>
+    assert.equal(detail.lineage.ocrRunId, main.ocrRunId)
+    assert.equal(detail.lineage.originalFileId, main.originalFileId)
+    assert.equal(detail.lineage.rawArtifactId, main.rawId)
+    assert.equal(detail.lineage.altoArtifactId, main.altoId)
+    assert.equal(detail.lineage.sourceId, main.sourceId)
+    assert.equal(detail.findings.length, 3)
+    assert.equal(detail.unreadableFindings.length, 1)
+    assert.equal(detail.unreadableFindings[0].rect, undefined)
+    assert.deepEqual(detail.unreadableFindings[0].reportedRect, [990, 990, 12, 12])
+    assert.equal(detail.partialIssues.length, 1)
+    assert.equal(detail.partialIssues[0].regionId, 'target_line')
+    assert.equal(detail.partialIssues[0].findings.length, 2)
+    assert.equal(JSON.stringify(detail).includes('imageBase64'), false)
+
+    // 既存の汎用Run詳細でも内部の送信前記録・resultが漏れない
+    const genericRun = await api(`/api/runs/${runId}`, {}, researcher.cookie)
+    assert.equal(genericRun.status, 200)
+    for (const attempt of (genericRun.body as { attempts: { result: string | null }[] }).attempts) {
+      assert.equal(attempt.result, null)
+    }
+    assert.equal(JSON.stringify(genericRun.body).includes('rightsVersion'), false)
+
+    // 保存用の参照を共有
+    Object.assign(shared, { runId, artifactId })
+  })
+
+  // 権限・認可マトリクス（Workerを動かす前に実施）
+  await t.test('HTTP認可: 未認証・別史料・別版・権限なし・権限剥奪・不正ID', async () => {
+    const { runId, artifactId } = shared
+    assert.equal((await runDetail(runId, '')).status, 401)
+    assert.equal((await artifactDetail(artifactId, '', '')).status, 401)
+    assert.equal((await post(`/api/sources/${main.sourceId}/evaluation-runs`, {
+      inputVersion: 1, ocrRunId: main.ocrRunId, budgetId, targets: [{ lineId: 'line_1' }],
+    }, '')).status, 401)
+
+    // member は researcher 限定史料を閲覧できない（404）、member可視の史料では実行権限がなく403
+    assert.equal((await artifactDetail(artifactId, '', member.cookie)).status, 404)
+    assert.equal((await runDetail(runId, member.cookie)).status, 404)
+    assert.equal((await post(`/api/sources/${memberSource.sourceId}/evaluation-runs`, {
+      inputVersion: 1, ocrRunId: memberSource.ocrRunId, budgetId, targets: [{ lineId: 'line_1' }],
+    }, member.cookie)).status, 403)
+
+    // 別版・別OCR Run・別史料をクエリで参照する拒否
+    assert.equal((await artifactDetail(artifactId, '?version=2')).status, 404)
+    assert.equal((await api(`/api/evaluations/runs/${runId}?version=2`, {}, researcher.cookie)).status, 404)
+    assert.equal((await artifactDetail(artifactId, `?ocrRunId=${memberSource.ocrRunId}`)).status, 404)
+    assert.equal((await api(`/api/evaluations/runs/${runId}?ocrRunId=${memberSource.ocrRunId}`, {}, researcher.cookie)).status, 404)
+    assert.equal((await artifactDetail(artifactId, `?sourceId=${memberSource.sourceId}`)).status, 404)
+
+    // 不正なID・OCR ALTOのArtifact IDを評価APIに渡した場合も404
+    assert.equal((await artifactDetail('not-a-uuid')).status, 404)
+    assert.equal((await artifactDetail(randomUUID())).status, 404)
+    assert.equal((await artifactDetail(main.altoId)).status, 404)
+
+    // 別史料（オーナー限定B）の評価成果をownerは取得でき、researcherは取得できない
+    const privateRun = await post(`/api/sources/${privateSource.sourceId}/evaluation-runs`, {
+      inputVersion: 1, ocrRunId: privateSource.ocrRunId, budgetId, targets: [{ page: 1, lineId: 'line_1' }],
+    }, owner.cookie)
+    assert.equal(privateRun.status, 201)
+    const privateDone = await waitRunSucceeded((privateRun.body as { id: string }).id, owner.cookie)
+    const privateArtifact = privateDone.evaluationArtifactIds[0]
+    assert.equal((await artifactDetail(privateArtifact, '', owner.cookie)).status, 200)
+    assert.equal((await artifactDetail(privateArtifact, '', researcher.cookie)).status, 404)
+
+    // 権限剥奪後の拒否（同一セッションCookieのまま）
+    assert.equal((await artifactDetail(artifactId, '', revocable.cookie)).status, 200)
+    await adminPool.query("update siso.auth_user set role = 'member' where id = $1", [revocable.id])
+    assert.equal((await artifactDetail(artifactId, '', revocable.cookie)).status, 404)
+    await adminPool.query("update siso.auth_user set role = 'researcher' where id = $1", [revocable.id])
+    assert.equal((await artifactDetail(artifactId, '', revocable.cookie)).status, 200)
+
+    // 利用停止後の既存セッション拒否
+    await adminPool.query('update siso.auth_user set stopped = true where id = $1', [revocable.id])
+    assert.equal((await artifactDetail(artifactId, '', revocable.cookie)).status, 401)
+    assert.equal((await runDetail(runId, revocable.cookie)).status, 401)
+    await adminPool.query('update siso.auth_user set stopped = false where id = $1', [revocable.id])
+  })
+
+  // ここからキューWorkerを止め、制限ロールのTaskを直接起動して競合・権限・再試行・費用を確定的に検証する
+  await workerRunner.stop()
+  workerRunner = undefined
+  const task = createEvaluationTask({ pool: restrictedAppPool, mock })
+  const runTask = async (runId: string): Promise<void> => {
+    await task({ runId }, { logger: { warn() {}, info() {}, error() {} } } as unknown as Parameters<Task>[1])
+  }
+
+  await t.test('Worker: 権限剥奪・取消競合・再試行冪等性・AI-H送信直前拒否・AI-I予算と到達不明照合', async () => {
+    const artifactCount = async (runId: string) => (await adminPool.query<{ n: string }>(
+      "select count(*)::text n from siso.artifacts where run_id = $1 and kind = 'ocr_evaluation'", [runId],
+    )).rows[0].n
+    const runState = async (runId: string) => (await adminPool.query<{ status: string; result: string | null }>(
+      'select status, result from siso.runs where id = $1', [runId],
+    )).rows[0]
+    const startViaHttp = async (userCookie = researcher.cookie, targetBudget = budgetId) => {
+      const res = await post(`/api/sources/${main.sourceId}/evaluation-runs`, {
+        inputVersion: 1, ocrRunId: main.ocrRunId, budgetId: targetBudget,
+        targets: [{ id: 'target_line', page: 1, lineId: 'line_1' }],
+      }, userCookie)
+      assert.equal(res.status, 201, JSON.stringify(res.body))
+      return (res.body as { id: string }).id
+    }
+
+    // 1. 開始時の権限剥奪: 成果0・モック送信0
+    const deniedRun = await startViaHttp(revocable.cookie)
+    await adminPool.query("update siso.auth_user set role = 'member' where id = $1", [revocable.id])
+    const callsBefore = mockCalls.length
+    await runTask(deniedRun)
+    assert.deepEqual(await runState(deniedRun), { status: 'failed', result: 'permission_denied' })
+    assert.equal(await artifactCount(deniedRun), '0')
+    assert.equal(mockCalls.length, callsBefore)
+    await adminPool.query("update siso.auth_user set role = 'researcher' where id = $1", [revocable.id])
+
+    // 2. 既存のHTTP取消APIで pending Run を取消してからWorker実行 → 成果0
+    const cancelledRun = await startViaHttp()
+    assert.equal((await post(`/api/runs/${cancelledRun}/cancel`, {}, researcher.cookie)).status, 200)
+    await runTask(cancelledRun)
+    assert.equal((await runState(cancelledRun)).status, 'cancelled')
+    assert.equal(await artifactCount(cancelledRun), '0')
+
+    // 3. モック送信中の取消との競合: 判明した費用は精算しつつ成果は確定しない
+    const raceRun = await startViaHttp()
+    const budgetBefore = (await adminPool.query('select reserved_cents, used_cents from siso.budgets where id = $1', [budgetId])).rows[0]
+    beforeMockReturn = async () => {
+      await adminPool.query("update siso.runs set status = 'cancelled', finalized_at = now() where id = $1", [raceRun])
+    }
+    await runTask(raceRun)
+    assert.equal((await runState(raceRun)).status, 'cancelled')
+    assert.equal(await artifactCount(raceRun), '0')
+    const budgetAfterRace = (await adminPool.query('select reserved_cents, used_cents from siso.budgets where id = $1', [budgetId])).rows[0]
+    assert.equal(budgetAfterRace.reserved_cents, budgetBefore.reserved_cents)
+    assert.equal(budgetAfterRace.used_cents - budgetBefore.used_cents, 5)
+
+    // 4. 送信直前の再確認で許諾が失効（1回目の maySend 後に拒否）: 送信0・予約返却・精算0
+    const consentRun = await startViaHttp()
+    maySendCalls = 0
+    maySendHook = (n) => n === 1 ? 'rights-v1' : false
+    const budgetBeforeConsent = (await adminPool.query('select reserved_cents, used_cents from siso.budgets where id = $1', [budgetId])).rows[0]
+    const callsBeforeConsent = mockCalls.length
+    await runTask(consentRun)
+    maySendHook = undefined
+    assert.deepEqual(await runState(consentRun), { status: 'failed', result: 'transfer_denied' })
+    assert.equal(mockCalls.length, callsBeforeConsent)
+    assert.equal(await artifactCount(consentRun), '0')
+    const budgetAfterConsent = (await adminPool.query('select reserved_cents, used_cents from siso.budgets where id = $1', [budgetId])).rows[0]
+    assert.equal(budgetAfterConsent.reserved_cents, budgetBeforeConsent.reserved_cents)
+    assert.equal(budgetAfterConsent.used_cents, budgetBeforeConsent.used_cents)
+
+    // 5. 到達不明（unknown）→ send_pending 保持 → 再試行で reconcile により再送0・成果1・精算1回
+    const unknownRun = await startViaHttp()
+    mode = 'unknown_once'
+    const callsBeforeUnknown = mockCalls.length
+    await assert.rejects(runTask(unknownRun), /transfer_unknown/)
+    const attemptPending = (await adminPool.query<{ outcome: string; result: string | null }>(
+      "select outcome, result from siso.attempts where run_id = $1", [unknownRun],
+    )).rows[0]
+    assert.equal(attemptPending.outcome, 'send_pending')
+    assert.equal(JSON.stringify(attemptPending).includes('imageBase64'), false)
+    await runTask(unknownRun)
+    assert.equal(mockCalls.length, callsBeforeUnknown + 1, '照合ではモック再送しない')
+    assert.equal(reconciledIds.length, 1)
+    assert.deepEqual(await runState(unknownRun), { status: 'succeeded', result: null })
+    assert.equal(await artifactCount(unknownRun), '1')
+    const afterSettle = (await adminPool.query('select reserved_cents, used_cents from siso.budgets where id = $1', [budgetId])).rows[0]
+    // 完了後の再投入（冪等性）
+    await runTask(unknownRun)
+    assert.equal(await artifactCount(unknownRun), '1')
+    const afterRepeat = (await adminPool.query('select reserved_cents, used_cents from siso.budgets where id = $1', [budgetId])).rows[0]
+    assert.deepEqual(afterRepeat, afterSettle)
+
+    // 5b. unknown で send_pending が残ったRunを取消しても、再試行時の照合と精算（または予約返却）は行われ、成果だけは残らない
+    for (const outcome of ['result', 'lost'] as const) {
+      const unknownCancelRun = await startViaHttp()
+      const budgetBeforeCancel = (await adminPool.query('select reserved_cents, used_cents from siso.budgets where id = $1', [budgetId])).rows[0]
+      mode = 'unknown_once'
+      await assert.rejects(runTask(unknownCancelRun), /transfer_unknown/)
+      assert.equal((await post(`/api/runs/${unknownCancelRun}/cancel`, {}, researcher.cookie)).status, 200)
+      loseOnReconcile = outcome === 'lost'
+      await runTask(unknownCancelRun)
+      loseOnReconcile = false
+      assert.equal((await runState(unknownCancelRun)).status, 'cancelled')
+      assert.equal(await artifactCount(unknownCancelRun), '0')
+      const budgetAfterCancel = (await adminPool.query('select reserved_cents, used_cents from siso.budgets where id = $1', [budgetId])).rows[0]
+      assert.equal(budgetAfterCancel.reserved_cents, budgetBeforeCancel.reserved_cents)
+      assert.equal(budgetAfterCancel.used_cents - budgetBeforeCancel.used_cents, outcome === 'lost' ? 0 : 5)
+      const attemptOutcome = (await adminPool.query('select outcome from siso.attempts where run_id = $1', [unknownCancelRun])).rows[0].outcome
+      assert.equal(attemptOutcome, outcome === 'lost' ? 'lost' : 'settled')
+    }
+
+    // 5c. ファイル名の .pdf（大文字含む）と application/octet-stream でも既存OCRと同じPDFとして処理する
+    const octetRun = await post(`/api/sources/${octetPdfSource.sourceId}/evaluation-runs`, {
+      inputVersion: 1, ocrRunId: octetPdfSource.ocrRunId, budgetId,
+      targets: [{ id: 'target_line', page: 1, lineId: 'line_1' }],
+    }, researcher.cookie)
+    assert.equal(octetRun.status, 201, JSON.stringify(octetRun.body))
+    await runTask((octetRun.body as { id: string }).id)
+    assert.equal((await runState((octetRun.body as { id: string }).id)).status, 'succeeded')
+    assert.equal(await artifactCount((octetRun.body as { id: string }).id), '1')
+
+    // 6. 予算不足（残枠 < mock費用）ではモック呼出し0件
+    const tinyBudget = (await adminPool.query<{ id: string }>(
+      "insert into siso.budgets (label, limit_cents) values ('tiny', 2) returning id",
+    )).rows[0].id
+    const poorRun = await startViaHttp(researcher.cookie, tinyBudget)
+    const callsBeforePoor = mockCalls.length
+    await runTask(poorRun)
+    assert.deepEqual(await runState(poorRun), { status: 'failed', result: 'budget_denied' })
+    assert.equal(mockCalls.length, callsBeforePoor)
+  })
+
+  await t.test('校訂・正式採用との分離・人間の確認履歴の保持・不変性', async () => {
+    const { artifactId } = shared
+    const bodyBefore = (await adminPool.query('select md5(body::text) h from siso.artifacts where id = $1', [artifactId])).rows[0].h
+    const rawBefore = (await adminPool.query('select md5(body::text) h from siso.artifacts where id = $1', [main.rawId])).rows[0].h
+    const altoBefore = (await adminPool.query('select md5(body::text) h from siso.artifacts where id = $1', [main.altoId])).rows[0].h
+
+    // 評価成果からの直接校訂・直接採用は拒否される
+    const revise = await post(`/api/artifacts/${artifactId}/revisions`, { text: 'AIの候補文', baseVersionId: null }, researcher.cookie)
+    assert.equal(revise.status, 400)
+    const adopt = await post(`/api/artifacts/${artifactId}/adopt`, { expectedSourceVersion: 1 }, researcher.cookie)
+    assert.equal(adopt.status, 400)
+    assert.equal((await adminPool.query("select count(*)::int n from siso.artifacts where kind = 'ocr_revised' and parent_artifact_id = $1", [artifactId])).rows[0].n, 0)
+    assert.equal((await adminPool.query('select current_version from siso.sources where id = $1', [main.sourceId])).rows[0].current_version, 1)
+
+    // 人間の確認履歴の追記（HTTP）と取得・isOwnの出し分け
+    const reviewRes = await post(`/api/evaluations/artifacts/${artifactId}/reviews`, {
+      regionId: 'target_line', findingId: 'issue_1', judgment: 'confirmed', evidence: '原典画像を目視して確認した',
+    }, researcher.cookie)
+    assert.equal(reviewRes.status, 201, JSON.stringify(reviewRes.body))
+    // 存在しない指摘ID・memberからの確認追記は拒否
+    assert.equal((await post(`/api/evaluations/artifacts/${artifactId}/reviews`, {
+      regionId: 'target_line', findingId: 'missing', judgment: 'held', evidence: '根拠',
+    }, researcher.cookie)).status, 404)
+    // member は researcher 限定史料そのものを閲覧できないため 404（存在を秘匿）
+    assert.equal((await post(`/api/evaluations/artifacts/${artifactId}/reviews`, {
+      regionId: 'target_line', findingId: 'issue_1', judgment: 'held', evidence: '根拠',
+    }, member.cookie)).status, 404)
+
+    const researcherDetail = (await artifactDetail(artifactId, '', researcher.cookie)).body as Record<string, any>
+    assert.equal(researcherDetail.reviews.length, 1)
+    assert.equal(researcherDetail.reviews[0].judgment, 'confirmed')
+    assert.equal(researcherDetail.reviews[0].isOwn, true)
+    assert.equal(researcherDetail.reviews[0].editedBy, undefined)
+    const ownerDetail = (await artifactDetail(artifactId, '', owner.cookie)).body as Record<string, any>
+    assert.equal(ownerDetail.reviews[0].isOwn, false)
+
+    // 評価成果・原典・OCR生XML/ALTO・既存本文は一切変更されていない
+    assert.equal((await adminPool.query('select md5(body::text) h from siso.artifacts where id = $1', [artifactId])).rows[0].h, bodyBefore)
+    assert.equal((await adminPool.query('select md5(body::text) h from siso.artifacts where id = $1', [main.rawId])).rows[0].h, rawBefore)
+    assert.equal((await adminPool.query('select md5(body::text) h from siso.artifacts where id = $1', [main.altoId])).rows[0].h, altoBefore)
+    assert.equal((await adminPool.query('select sha256 from siso.original_files where id = $1', [main.originalFileId])).rows[0].sha256, pdfSha)
+    assert.equal((await adminPool.query('select body from siso.source_revisions where source_id = $1 and version = 1', [main.sourceId])).rows[0].body, '評価対象史料Aの原文本文')
+
+    // 人間が確認したうえで既存の ocr_alto から校訂する正規経路は機能する
+    const humanRevision = await post(`/api/artifacts/${main.altoId}/revisions`, { text: '人間が校訂した本文', baseVersionId: null }, researcher.cookie)
+    assert.equal(humanRevision.status, 201)
+  })
+})
