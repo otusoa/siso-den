@@ -84,6 +84,31 @@ PoC完了を製品実装開始の絶対条件としない。**基盤の最低限
 3. OCR・VIEW・LOG・OBS・AI-Fの個別原典は未キャッシュ。各機能着手前に `pnpm context:prepare` で取得する。
 4. 実史料・外部API・課金は別途許可が必要（POC-GUIDE明文）。機能6の着手前に許可を得る。
 
+## 8. 現在地（2026-12-27 タスク0・1完了時点・Codex引き継ぎ）
+
+**タスク0（詳細設計の起案とWiki記録）: 完了・Wiki承認待ち**
+- 設計ドラフト: `docs/design/vertical-slice-detailed-design.md`
+- Wiki投稿済み: 「詳細設計（起案）｜垂直スライス: 史料登録から閲覧まで」
+  （Personal › siso-den › 再設計・第1期技術研究 配下。物理DB・権限表・API/DTO・Worker Task・状態遷移＋方針転換記録を含む）
+- **待機中の承認項目**: ①詳細設計（§1〜5） ②製品機能主導方針のflowchart差異の明記
+- 承認後に `docs/phase-1-poc.md` 判定表へ昇格部品を明記すること
+
+**タスク1（機能1・2: 史料登録・原典保存の製品API）: 実装済み・HTTP実行試験は未実施**
+- 製品スキーマ `siso`（14テーブル）: `apps/server/src/db/schema.ts` + `src/auth/schema.ts`、マイグレーション `src/db/migrations/0000_living_eternity.sql`（drizzle-kit生成、冒頭のCREATE SCHEMAをIF NOT EXISTS化済み）
+- API: `src/api/auth/[...].ts`（Better Auth本体）、`src/api/sources/index.post.ts`（owner限定・初期版v1を同一トランザクションで作成）、`src/api/sources/[id]/originals.post.ts`（T05フロー: ステージング→重複検査→確定→DB登録）
+- 昇格済み部品: 認証（0004・0005実績）`src/auth/`、原典保存（T05実績）`src/storage/originals.ts`
+- 共有契約: `packages/shared/src/index.ts`（Zod・DTO・共通エラー）
+- 環境変数: `SISO_DATABASE_URL` / `SISO_AUTH_ORIGIN` / `SISO_AUTH_SECRET`（32文字以上）/ `SISO_STORAGE_ROOT` / `SISO_INITIAL_OWNER_USERNAME` / `SISO_INITIAL_OWNER_PASSWORD`
+- DB: `compose.siso.yaml`（ポート55433・`siso` DB）。マイグレーション・権限（`src/db/permissions.sql`）適用済みで正常状態
+- 検証: server/web typecheck 合格。DB適用はクリーンDBで検証済み。**APIのHTTP実行試験は未実施**（apps/serverにdev起動系が未整備）
+- 修正履歴: artifacts/attemptsはid主キー＋複合ユニーク制約（複合主キーとの二重PKを回避）
+
+**Codexへの次のタスク**
+1. Wiki承認の確認（未承認なら承認を待つ。承認後、判定表への昇格明記）
+2. 機能3: 原文閲覧（認可付き配信 + 最小VIEW）。`src/api/sources/[id]/revisions/[version].get.ts` 等を設計§3.3に従って実装
+3. apps/serverのHTTP実行ハーネス整備（dev起動・実行試験）
+4. 機能4（OCR）着手前に `pnpm context:prepare` でT07（OCR原典）を取得。QUEUE-09（子プロセス停止）は機能4で必須検証
+
 ## 制約（すべての作業に適用）
 
 - Outline Wiki を設計の正本とする。第1期技術研究の凍結方針を維持する。
