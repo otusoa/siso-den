@@ -15,6 +15,13 @@
     "daily": "node --env-file-if-exists=.env lib/manual.mjs",
     "test:dev": "node lib/smoke.mjs --dev",
     "test:prod": "node lib/smoke.mjs",
-    "ocr": "node --env-file-if-exists=.env lib/ocr.mjs"
+    "ocr": "node --env-file-if-exists=.env lib/ocr.mjs",
+    "context:validate": "node --experimental-strip-types scripts/context-resolver.ts validate",
+    "context:task": "node --experimental-strip-types scripts/context-resolver.ts task",
+    "context:test": "node --experimental-strip-types --test scripts/context-resolver.test.ts"
+  },
+  "devDependencies": {
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
   }
 }

@@ -1,0 +1,14 @@
+tasks:
+  - id: INT-T04
+    title: Worker再試行・停止復旧・重複確定防止
+    requiredDocuments:
+      - id: POC-GUIDE
+        reason: T04の実行順、証拠要件、未検証を合格扱いしない記録方法。
+      - id: INT
+        reason: 統合方針。INT-Cは追加研究A案が最終決定。
+      - id: DB-H
+        reason: 永続キューの境界、JobとRun/Attempt/Artifactの分離、復旧条件。
+    conditionalDocuments:
+      - id: ABSTRACT
+        condition: 統合方針の背景や研究来歴との関係を確認する場合。
+        reason: 上位の目的と、設計方針・実証結果を区別する前提。

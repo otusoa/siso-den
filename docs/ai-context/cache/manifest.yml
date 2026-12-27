@@ -1,0 +1,13 @@
+policy: 手動確認メタデータのみ。Wiki同期、本文キャッシュ、要約生成は行わない。
+checkedAt: 2026-12-27
+documents:
+  - id: AI-GUIDE
+    revision: 3
+  - id: ABSTRACT
+    revision: 2
+  - id: INT
+    revision: 2
+  - id: POC-GUIDE
+    revision: 2
+  - id: DB-H
+    revision: 3

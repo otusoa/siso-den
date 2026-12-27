@@ -1,0 +1,23 @@
+version: 1
+sourceOfTruth: https://outline-wiki.pitamai.com
+documents:
+  - id: AI-GUIDE
+    title: AI向け状況把握マニュアル｜第1期設計の入口
+    url: https://outline-wiki.pitamai.com/doc/ai1-PNe7gShRWP
+    dependsOn: [ABSTRACT, INT, POC-GUIDE]
+  - id: ABSTRACT
+    title: Abstract｜思想往来・第1期再設計の概要
+    url: https://outline-wiki.pitamai.com/doc/abstract1-mqF8e79HWP
+    dependsOn: []
+  - id: INT
+    title: INT｜統合技術研究（INT-A〜F）
+    url: https://outline-wiki.pitamai.com/doc/int-tong-he-ji-shu-yan-jiu-int-af-cU7Drj9G8j
+    dependsOn: [DB-H]
+  - id: POC-GUIDE
+    title: AI向けPoC総合｜検証実行・実装移行ガイド
+    url: https://outline-wiki.pitamai.com/doc/aipoc-CSy2rqxD9d
+    dependsOn: [DB-H, INT]
+  - id: DB-H
+    title: DB-H：永続ジョブキュー
+    url: https://outline-wiki.pitamai.com/doc/db-h-nL4xrD7az5
+    dependsOn: []
