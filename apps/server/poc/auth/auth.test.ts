@@ -1,15 +1,23 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { makeWorkerUtils, runOnce } from 'graphile-worker'
+import { z } from 'zod'
 import { after, before, test } from 'node:test'
 import { and, eq } from 'drizzle-orm'
 import { openPocDatabase } from '../../src/db/poc-connection.ts'
 import { createPocAuth } from './auth.ts'
 import { account, invite, session, user } from './schema.ts'
+import { originalFiles, sources } from '../db/schema.ts'
+import { originalPath, publishOriginal, stageOriginal } from '../storage/originals.ts'
 
 const database = openPocDatabase('postgresql://siso_poc_migrator:poc_migrator_local@127.0.0.1:55432/siso_poc')
 const db = database.db
 const origin = 'https://siso-den.invalid'
-const auth = createPocAuth(db, { origin, secret: randomUUID() + randomUUID() })
+const storageRoot = await mkdtemp(join(tmpdir(), 'siso-t06-'))
+const auth = createPocAuth(db, { origin, secret: randomUUID() + randomUUID(), storageRoot })
 const password = 'PoC-only test password 016'
 const owner = { username: 't06_owner', password }
 const name = () => 't06_' + randomUUID().slice(0, 18).replaceAll('-', '')
@@ -52,7 +60,10 @@ before(async () => {
   await Promise.all([auth.initializeOwner(owner), auth.initializeOwner(owner)])
   ownerCookie = await signIn(owner.username)
 })
-after(() => database.close())
+after(async () => {
+  await database.close()
+  await rm(storageRoot, { recursive: true, force: true })
+})
 
 test('初期 owner は並行初期化と再起動で重複・上書きされない', async () => {
   const sameOwner = createPocAuth(db, { origin, secret: randomUUID() + randomUUID() })
@@ -105,8 +116,36 @@ test('直接取得と招待発行はサーバーの権限判定に従う', async
   assert.equal((await request('restricted-source')).status, 401)
   const token = await issue('member')
   const member = name()
+  assert.equal((await request('redeem', {
+    body: { token, username: member, password, email: 'provided@example.invalid' },
+  })).status, 400)
   assert.equal((await request('redeem', { body: { token, username: member, password } })).status, 201)
-  assert.equal((await request('restricted-source', { cookie: await signIn(member) })).status, 403)
+  const [principal] = await db.select().from(user).where(eq(user.username, member))
+  assert.match(principal.email, /^[0-9a-f-]{36}@siso-den\.invalid$/)
+  const memberCookie = await signIn(member)
+  assert.equal((await request('restricted-source', { cookie: memberCookie })).status, 403)
+  const [fixture] = await db.insert(sources).values({}).returning()
+  const bytes = Buffer.from('合成原典')
+  const entry = await stageOriginal(storageRoot, bytes)
+  await publishOriginal(storageRoot, entry)
+  await db.insert(originalFiles).values({ ...entry, sourceId: fixture.id })
+  const path = 'originals/' + entry.id
+  try {
+    assert.equal((await request(path)).status, 401)
+    assert.equal((await request(path, { cookie: memberCookie })).status, 403)
+    const file = await request(path, { cookie: researcherCookie })
+    assert.equal(file.status, 200)
+    assert.equal(file.headers.get('cache-control'), 'private, no-store')
+    assert.equal(file.headers.get('content-disposition'), 'attachment')
+    assert.deepEqual(Buffer.from(await file.arrayBuffer()), bytes)
+    await writeFile(originalPath(storageRoot, entry.id), Buffer.alloc(bytes.length))
+    assert.equal((await request(path, { cookie: researcherCookie })).status, 503)
+  } finally {
+    await db.delete(originalFiles).where(eq(originalFiles.id, entry.id))
+    await db.delete(sources).where(eq(sources.id, fixture.id))
+  }
+  await db.update(user).set({ role: 'researcher' }).where(eq(user.id, principal.id))
+  assert.equal((await request('restricted-source', { cookie: memberCookie })).status, 200)
   const source = await request('restricted-source', { cookie: researcherCookie })
   assert.equal(source.status, 200)
   assert.equal(source.headers.get('cache-control'), 'no-store')
@@ -114,16 +153,40 @@ test('直接取得と招待発行はサーバーの権限判定に従う', async
   assert.equal((await request('invite', { cookie: researcherCookie, body: { role: 'member' } })).status, 403)
 })
 
-test('個別失効と利用停止が既存セッションと次回ログインに反映される', async () => {
+test('個別失効と利用停止がセッション、再ログイン、登録済み Job の認可に反映される', async (t) => {
   const [principal] = await db.select().from(user).where(eq(user.username, researcher))
   assert.equal((await request('sign-out', { cookie: researcherCookie, body: {} })).status, 200)
   assert.equal((await request('restricted-source', { cookie: researcherCookie })).status, 401)
   const secondCookie = await signIn(researcher)
+  const thirdCookie = await signIn(researcher)
+  assert.notEqual(secondCookie, thirdCookie)
+  const worker = {
+    connectionString: 'postgresql://siso_poc_migrator:poc_migrator_local@127.0.0.1:55432/siso_poc',
+    schema: 'graphile_worker_t06',
+    noHandleSignals: true,
+  }
+  const queue = await makeWorkerUtils(worker)
+  t.after(() => queue.release())
+  const runId = randomUUID()
+  const runActors = new Map<string, string>([[runId, principal.id]])
+  await queue.migrate()
+  assert.equal(await auth.canReadOriginal(principal.id), true)
+  await queue.addJob('t06_read', { runId })
   await db.transaction(async (tx) => {
     await tx.update(user).set({ stopped: true }).where(eq(user.id, principal.id))
     await tx.delete(session).where(eq(session.userId, principal.id))
   })
   assert.equal((await request('restricted-source', { cookie: secondCookie })).status, 401)
+  assert.equal((await request('restricted-source', { cookie: thirdCookie })).status, 401)
   await signIn(researcher, 403)
   assert.deepEqual(await db.select().from(session).where(and(eq(session.userId, principal.id))), [])
+  const decisions: boolean[] = []
+  await runOnce({ ...worker, taskList: {
+      t06_read: async (payload) => {
+        const run = z.strictObject({ runId: z.uuid() }).parse(payload)
+        const actor = runActors.get(run.runId)
+        decisions.push(actor !== undefined && await auth.canReadOriginal(actor))
+      },
+  } })
+  assert.deepEqual(decisions, [false])
 })

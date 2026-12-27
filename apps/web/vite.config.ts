@@ -2,9 +2,11 @@ import { fileURLToPath } from 'node:url'
 import vue from '@vitejs/plugin-vue'
 import { nitro } from 'nitro/vite'
 import { defineConfig } from 'vite'
+import VueRouter from 'vue-router/vite'
 
 export default defineConfig({
   plugins: [
+    VueRouter({ routesFolder: 'src/pages', dts: false, caseSensitive: false }),
     vue(),
     nitro({
       preset: 'node-server',

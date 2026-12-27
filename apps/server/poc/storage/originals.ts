@@ -19,6 +19,12 @@ function matches(bytes: Uint8Array, entry: ManifestEntry) {
   return bytes.length === entry.size && hash(bytes) === entry.sha256
 }
 
+export async function readVerifiedOriginal(root: string, entry: ManifestEntry) {
+  const bytes = await readFile(originalPath(root, entry.id))
+  if (!matches(bytes, entry)) throw new Error('原典の整合性エラー')
+  return bytes
+}
+
 export async function stageOriginal(root: string, bytes: Uint8Array): Promise<ManifestEntry> {
   const id = randomUUID()
   const entry = { id, size: bytes.length, sha256: hash(bytes) }

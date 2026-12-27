@@ -11,6 +11,6 @@ export function getPocAuth() {
   if (!origin || !secret || secret.length < 32 || !db) {
     throw new Error('認証 PoC の設定が不足しています')
   }
-  auth ??= createPocAuth(db, { origin, secret })
+  auth ??= createPocAuth(db, { origin, secret, storageRoot: process.env.SISO_POC_STORAGE_ROOT })
   return auth
 }

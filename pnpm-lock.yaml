@@ -235,6 +235,9 @@ importers:
       graphile-worker:
         specifier: 0.18.1
         version: 0.18.1(supports-color@10.2.2)(typescript@5.9.3)
+      kysely:
+        specifier: 0.29.10
+        version: 0.29.10
       typescript:
         specifier: ~5.9.3
         version: 5.9.3
@@ -250,6 +253,9 @@ importers:
       vue:
         specifier: 3.5.48
         version: 3.5.48(typescript@5.9.3)
+      vue-router:
+        specifier: 5.7.6
+        version: 5.7.6(@vue/compiler-sfc@3.5.48)(esbuild@0.28.2)(rolldown@1.5.1)(rollup@4.71.1)(vite@8.4.5(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))(vue@3.5.48(typescript@5.9.3))
     devDependencies:
       '@types/node':
         specifier: ^24.19.5

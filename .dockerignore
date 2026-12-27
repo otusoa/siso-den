@@ -17,6 +17,10 @@
 !apps/server/poc/auth/
 !apps/server/poc/auth/auth.ts
 !apps/server/poc/auth/schema.ts
+!apps/server/poc/db/
+!apps/server/poc/db/schema.ts
+!apps/server/poc/storage/
+!apps/server/poc/storage/originals.ts
 !packages/
 !packages/shared/
 !packages/shared/package.json

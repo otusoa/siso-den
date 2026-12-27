@@ -10,6 +10,8 @@ COPY apps/web/index.html apps/web/vite.config.ts apps/web/
 COPY apps/web/src/ apps/web/src/
 COPY apps/server/src/ apps/server/src/
 COPY apps/server/poc/auth/auth.ts apps/server/poc/auth/schema.ts apps/server/poc/auth/
+COPY apps/server/poc/db/schema.ts apps/server/poc/db/schema.ts
+COPY apps/server/poc/storage/originals.ts apps/server/poc/storage/originals.ts
 COPY packages/shared/src/ packages/shared/src/
 RUN pnpm --filter @siso-den/web build
 

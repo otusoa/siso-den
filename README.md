@@ -1,6 +1,6 @@
 # 思想往来
 
-Node.js 26 と pnpm 12.29.0 を使用。pnpm install 後に pnpm dev で起動。
+Node.js 24.x と pnpm 12.29.0 を使用。Docker のビルド・実行環境も Node.js 24 系です。pnpm install 後に pnpm dev で起動。
 開発時に OPENAI_API_KEY がなければ、神理の手引 10コマ目の固定サンプル2件を .data/demo.sqlite に保存する。
 本番データとは独立。デモを初期化する場合は停止してデモ用DBのみを退避する。
 
@@ -13,7 +13,7 @@ pnpm install --frozen-lockfile
 pnpm --filter @siso-den/web dev --host 127.0.0.1
 ```
 
-起動ログのURLを開くと、画面が同一オリジンの `/api/health` にアクセスし、接続結果を表示します。
+起動ログのURLを開き、「API 接続確認」に進むと、同一オリジンの `/api/health` にアクセスします。確認中のリクエストはボタン操作か画面離脱で取り消します。
 
 ```sh
 pnpm --filter @siso-den/server typecheck

@@ -8,6 +8,8 @@ import { and, eq, gt, isNull, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import type { openPocDatabase } from '../../src/db/poc-connection.ts'
 import * as schema from './schema.ts'
+import { originalFiles } from '../db/schema.ts'
+import { readVerifiedOriginal } from '../storage/originals.ts'
 
 type Database = ReturnType<typeof openPocDatabase>['db']
 const credential = z.object({
@@ -27,7 +29,7 @@ const json = (data: unknown, status = 200) => Response.json(data, {
   status, headers: { 'cache-control': 'no-store' },
 })
 
-export function createPocAuth(db: Database, config: { origin: string; secret: string }) {
+export function createPocAuth(db: Database, config: { origin: string; secret: string; storageRoot?: string }) {
   function instance(database: Parameters<typeof drizzleAdapter>[0]) {
     return betterAuth({
       baseURL: config.origin,
@@ -56,6 +58,13 @@ export function createPocAuth(db: Database, config: { origin: string; secret: st
   }
 
   const auth = instance(db)
+  async function canReadOriginal(actorId: string) {
+    const [actor] = await db.select({ role: schema.user.role, stopped: schema.user.stopped })
+      .from(schema.user).where(eq(schema.user.id, actorId))
+    const parsed = role.safeParse(actor?.role)
+    return !!actor && !actor.stopped && parsed.success
+      && roles[parsed.data].authorize({ restrictedSource: ['read'] }).success
+  }
   type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0]
 
   async function register(tx: Transaction, input: z.infer<typeof credential>, accountRole: z.infer<typeof role>) {
@@ -106,11 +115,31 @@ export function createPocAuth(db: Database, config: { origin: string; secret: st
       }
       const invitePath = request.method === 'POST' && path === '/api/poc-auth/invite'
       const sourcePath = request.method === 'GET' && path === '/api/poc-auth/restricted-source'
-      if (!invitePath && !sourcePath) return json({ error: 'NOT_FOUND' }, 404)
+      const originalId = request.method === 'GET' && config.storageRoot
+        ? /^\/api\/poc-auth\/originals\/([^/]+)$/.exec(path)?.[1] : undefined
+      if (!invitePath && !sourcePath && !originalId) return json({ error: 'NOT_FOUND' }, 404)
       const session = await auth.api.getSession({ headers: request.headers })
       const actorRole = role.safeParse(session?.user.role)
       if (!session || session.user.stopped || !actorRole.success) return json({ error: 'AUTH' }, 401)
       const access = roles[actorRole.data]
+      if (originalId && config.storageRoot) {
+        if (!await canReadOriginal(session.user.id)) return json({ error: 'FORBIDDEN' }, 403)
+        const id = z.uuid().safeParse(originalId)
+        if (!id.success) return json({ error: 'NOT_FOUND' }, 404)
+        const [entry] = await db.select().from(originalFiles).where(eq(originalFiles.id, id.data))
+        if (!entry) return json({ error: 'NOT_FOUND' }, 404)
+        try {
+          const bytes = await readVerifiedOriginal(config.storageRoot, entry)
+          return new Response(new Uint8Array(bytes), { headers: {
+            'content-type': 'application/octet-stream',
+            'content-disposition': 'attachment',
+            'x-content-type-options': 'nosniff',
+            'cache-control': 'private, no-store',
+          } })
+        } catch {
+          return json({ error: 'ORIGINAL_UNAVAILABLE' }, 503)
+        }
+      }
       if (sourcePath) {
         return access.authorize({ restrictedSource: ['read'] }).success
           ? json({ body: '合成史料' }) : json({ error: 'FORBIDDEN' }, 403)
@@ -129,5 +158,5 @@ export function createPocAuth(db: Database, config: { origin: string; secret: st
       throw error
     }
   }
-  return { handle, initializeOwner }
+  return { handle, initializeOwner, canReadOriginal }
 }
