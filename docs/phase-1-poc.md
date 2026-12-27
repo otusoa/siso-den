@@ -27,6 +27,17 @@
   docker run --rm --init --mount $mount --workdir /poc node:24-bookworm-slim sh -ceu 'apt-get update -qq; apt-get install -y -qq --no-install-recommends python3 >/dev/null; node --test ocr-subprocess.test.ts'
   ```
 
+### QUEUE-09 実NDLOCR-LiteとGraphile Workerの結合検証
+
+- `apps/server/poc/jobs/ocr-worker.test.ts` は、Linuxで検証専用DB `siso_queue09_poc` とNDLOCR-Lite 2.0.0のCPU環境を使用する。Graphile WorkerにはRun IDを渡し、合成画像だけを入力にした。通常系で生成したOCR JSONはRun成功と同一SQL文で成果に登録する。停止系ではPythonが最初のONNX推論を終えた時点で検証用の待機を入れ、Graphile Workerの `stop()` が発火するTaskの `abortSignal` を子プロセスへ伝える。ONNX推論呼び出しの途中を中断する試験は別途必要。
+- 実行には `SISO_POC_QUEUE09_DB_URL` と、必要に応じて `SISO_POC_QUEUE09_PYTHON` を指定する。NDLOCR-Liteのv2モデルを準備し、Linux側の `XDG_CACHE_HOME` から参照できるようにする。検証ではモデルを読み取り専用でマウントし、PostgreSQLとテスト用コンテナはDocker内部ネットワークのみで接続した。DBは空の状態から用意し、テスト後に破棄する。
+- Node.js 24.24.0、Graphile Worker 0.18.1、PostgreSQL 17.12の隔離環境で結合テスト1件が通過した。通常系は約32.4秒で成果1件を確定。停止系は `stop()` 要求から259msで、PythonのPIDと作業ディレクトリの消滅、Runの `cancelled`、成果未登録、2件のJobがキューに残らないことを照合した。PoCの状態と成果は検証用テーブルに保存しており、製品Worker・Windows・強制終了後の再開は対象外。
+
+  ```sh
+  cd apps/server
+  node --test poc/jobs/ocr-worker.test.ts
+  ```
+
 ### INT-T07 実史料の予備検証
 
 - 利用許可を得た `sources/佐野 - 1930 - 神理教々祖御日誌 2.pdf` のPDF上の16ページ目を使用した。入力のSHA-256は `0e9da5249a60fe5cbd47f3685e3b4b41c207b4306daeda602c500c642836da06`。
