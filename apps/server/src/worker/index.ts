@@ -6,6 +6,8 @@ import { getOcrConfig } from '../ocr/config.ts'
 import { createOcrTask } from './ocr-task.ts'
 import { createEvaluationTask } from './evaluation-task.ts'
 import { createLocalEvaluationMock } from './evaluation-mock.ts'
+import { createWorkerRealBoundary } from '../evaluation/providers/bridge.ts'
+import type { ProviderKind } from '../evaluation/providers/types.ts'
 
 // 製品 OCR Worker の起動エントリ。
 // 実行方法: node --env-file-if-exists=.env apps/server/src/worker/index.ts
@@ -24,6 +26,15 @@ const taskConnectionString = process.env.SISO_WORKER_TASK_DATABASE_URL ?? connec
 const taskPool = new Pool({ connectionString: taskConnectionString, max: 4, connectionTimeoutMillis: 3000 })
 taskPool.on('error', () => console.error('OCR Worker の待機中DB接続が切断されました'))
 const config = getOcrConfig()
+
+function createEvaluationBoundaryFromEnv(pool: Pool) {
+  const raw = process.env.SISO_EVALUATION_PROVIDER
+  if (raw === 'moonshot' || raw === 'qwen' || raw === 'gemini') {
+    console.log(`評価Workerに実Provider境界を設定しました: ${raw}（許可・予算・課金源のガード有効）`)
+    return createWorkerRealBoundary(raw as ProviderKind, pool)
+  }
+  return createLocalEvaluationMock()
+}
 
 // graphile_worker スキーマのマイグレーションと、SECURITY DEFINER の登録関数を適用する
 if (process.env.SISO_WORKER_APPLY_MIGRATIONS !== 'false') {
@@ -48,8 +59,12 @@ const runner = await run({
   preset: { worker: { completeJobBatchDelay: 0 } },
   taskList: {
     'ocr:run': createOcrTask({ pool: taskPool, storageRoot, config }),
-    // 実Providerとは通信しないローカルモック。明示的に SISO_EVALUATION_MOCK_ENABLED=true の場合のみ送信を許可する
-    'ocr:evaluate': createEvaluationTask({ pool: taskPool, mock: createLocalEvaluationMock() }),
+    // 既定は外部通信しないローカルモック。SISO_EVALUATION_PROVIDER に moonshot/qwen/gemini を明示し、
+    // かつ SISO_EVALUATION_REAL_SEND_ENABLED=true と許可ソースIDが設定された場合のみ実Provider通信を行う（Fail-Closed）。
+    'ocr:evaluate': createEvaluationTask({
+      pool: taskPool,
+      mock: createEvaluationBoundaryFromEnv(taskPool),
+    }),
   },
 })
 
