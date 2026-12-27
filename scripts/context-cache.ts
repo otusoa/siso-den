@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync, openSync, closeSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, openSync, closeSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { z } from 'zod'
 
@@ -27,10 +27,28 @@ async function withCacheLock<T>(path: string, action: () => Promise<T>): Promise
   try {
     while (descriptor === undefined) {
       try { descriptor = openSync(lockPath, 'wx', 0o600) } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || Date.now() >= deadline) throw error
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        try {
+          const lock = JSON.parse(readFileSync(lockPath, 'utf8')) as { pid?: number }
+          let alive = true
+          if (Number.isInteger(lock.pid)) {
+            try { process.kill(lock.pid!, 0) } catch (processError) {
+              if ((processError as NodeJS.ErrnoException).code === 'ESRCH') alive = false
+            }
+          } else if (Date.now() - statSync(lockPath).mtimeMs > 30000) alive = false
+          if (!alive) {
+            unlinkSync(lockPath)
+            continue
+          }
+        } catch (lockError) {
+          if ((lockError as NodeJS.ErrnoException).code === 'ENOENT') continue
+          if ((lockError as NodeJS.ErrnoException).code !== 'SyntaxError' && Date.now() >= deadline) throw error
+        }
+        if (Date.now() >= deadline) throw error
         await new Promise(resolve => setTimeout(resolve, 25))
       }
     }
+    writeFileSync(descriptor, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }))
     return await action()
   } finally {
     if (descriptor !== undefined) {

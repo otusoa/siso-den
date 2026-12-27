@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { cacheStatus, readJson, syncDocument, writeJson } from './context-cache.ts'
@@ -119,6 +119,36 @@ test('T04のManifest、キャッシュ更新と引き継ぎ', async () => {
     assert.deepEqual((readJson(join(root, 'INT-T04.progress.json')) as { next: string[] }).next, ['再開'])
     await main(['status'], root)
     await assert.rejects(main(['sync'], root, ''), /未設定/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('異常終了したプロセスの残存ロックを後続同期が回収する', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'siso-lock-'))
+  try {
+    const url = 'https://outline-wiki.pitamai.com/doc/example'
+    const { state, path } = cacheStatus(root, url)
+    assert.equal(state, 'missing')
+    mkdirSync(join(root, 'originals'), { recursive: true })
+    writeFileSync(path + '.lock', JSON.stringify({ pid: 2147483647 }))
+    const response: typeof fetch = async () => Response.json({ data: { revision: 1, text: 'ok' } })
+    assert.equal(await syncDocument(root, url, 'fixture', response), 'updated')
+    assert.equal(cacheStatus(root, url).state, 'cached_unconfirmed')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('同期失敗をManifestに記録し、古いキャッシュを未確認のまま保つ', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'siso-failed-sync-'))
+  try {
+    await main(['prepare', 'INT-T04'], root)
+    await main(['sync'], root, 'fixture', async () => Response.json({ data: { revision: 7, text: 'cached source' } }))
+    await assert.rejects(main(['sync'], root, 'fixture', async () => new Response(null, { status: 503 })), /同期に失敗/)
+    const manifest = JSON.parse(readFileSync(join(root, 'INT-T04.manifest.json'), 'utf8'))
+    assert.ok(manifest.documents.filter((doc: { sync: boolean }) => doc.sync)
+      .every((doc: { syncStatus: string; cache: { state: string; revision: number } }) => doc.syncStatus === 'failed' && doc.cache.state === 'cached_unconfirmed' && doc.cache.revision === 7))
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

@@ -225,15 +225,17 @@ const progressSchema = z.strictObject({
   consultedDecisions: z.array(z.string()),
 })
 
-export function createManifest(context: ContextData, taskId: string, root: string, includeConditional = false) {
+export function createManifest(context: ContextData, taskId: string, root: string, includeConditional = false, syncStates: Record<string, string> = {}) {
   const { task, documents, decisions } = resolveTask(context, taskId)
   return {
     version: 1, taskId: task.id, title: task.title, generatedAt: new Date().toISOString(),
     sourceOfTruth: context.index.sourceOfTruth,
     summary: task.summary,
-    documents: documents.map(({ id, url, requirement, reasons }, index) => ({
+    documents: documents.map(({ id, url, requirement, reasons, section }, index) => ({
       id, url, requirement, reasons, priority: index + 1,
       sync: requirement === '必須' || includeConditional,
+      syncStatus: syncStates[url] ?? 'not_attempted',
+      section,
       cache: cacheStatus(root, url),
     })),
     decisions,
@@ -259,6 +261,7 @@ export async function main(args = process.argv.slice(2), root = resolve('.data/a
     const manifest = getManifest()
     const manifestPath = resolve(root, active.taskId + '.manifest.json')
     const progressPath = resolve(root, active.taskId + '.progress.json')
+    const syncStatePath = resolve(root, active.taskId + '.sync.json')
     if (command === 'prepare') {
       writeJson(manifestPath, manifest)
       writeJson(activePath, active)
@@ -267,15 +270,19 @@ export async function main(args = process.argv.slice(2), root = resolve('.data/a
       if (!token) throw new Error('OUTLINE_API_TOKEN が未設定です。保存済み原典の最新性は未確認です。')
       const urls = new Set(manifest.documents.filter(doc => doc.sync).map(doc => doc.url))
       let failures = 0
+      const syncStates: Record<string, string> = {}
       for (const url of urls) {
         try {
-          console.log(url, await syncDocument(root, url, token, request))
+          syncStates[url] = await syncDocument(root, url, token, request)
+          console.log(url, syncStates[url])
         } catch {
           failures++
+          syncStates[url] = 'failed'
           console.error(url, '取得失敗。保存済み原典の最新性は未確認です。')
         }
       }
-      writeJson(manifestPath, getManifest())
+      writeJson(syncStatePath, syncStates)
+      writeJson(manifestPath, createManifest(context, active.taskId, root, active.includeConditional, syncStates))
       if (failures) throw new Error(`${failures}文書の同期に失敗しました`)
     }
     if (command === 'save') {
@@ -291,7 +298,8 @@ export async function main(args = process.argv.slice(2), root = resolve('.data/a
         .map(({ id, url, cache }) => ({ id, url, availableCacheRevision: cache.revision }))
       writeJson(progressPath, { ...progress, references, taskId: active.taskId, savedAt: new Date().toISOString() })
     }
-    console.log(JSON.stringify({ manifestPath, manifest: getManifest(), progress: readJson(progressPath) }, null, 2))
+    const syncStates = (readJson(syncStatePath) ?? {}) as Record<string, string>
+    console.log(JSON.stringify({ manifestPath, manifest: createManifest(context, active.taskId, root, active.includeConditional, syncStates), progress: readJson(progressPath) }, null, 2))
     return
   }
   if (command !== 'task' || !argument) throw new Error('使い方: pnpm context:task <PoC ID>')

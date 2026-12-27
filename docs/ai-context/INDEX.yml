@@ -43,6 +43,7 @@ documents:
     title: INT統合研究：アプリケーションアーキテクチャ
     url: https://outline-wiki.pitamai.com/doc/int-tong-he-ji-shu-yan-jiu-int-af-cU7Drj9G8j
     dependsOn: [INT]
+    section: INT-A｜アプリケーションアーキテクチャ：F案
     status: active
     kind: decision-topic
     relations: { integrates: [FW], constrains: [INT-T01] }
@@ -50,6 +51,7 @@ documents:
     title: INT統合研究：データと正本
     url: https://outline-wiki.pitamai.com/doc/int-tong-he-ji-shu-yan-jiu-int-af-cU7Drj9G8j
     dependsOn: [INT]
+    section: INT-B｜データと正本の統合：F案
     status: active
     kind: decision-topic
     relations: { integrates: [DB], constrains: [INT-T05] }
@@ -57,6 +59,7 @@ documents:
     title: INT統合研究：処理パイプライン
     url: https://outline-wiki.pitamai.com/doc/int-tong-he-ji-shu-yan-jiu-int-af-cU7Drj9G8j
     dependsOn: [INT, DB-H]
+    section: INT-C｜処理パイプライン：追加研究A案（最終）
     status: active
     kind: decision-topic
     relations: { integrates: [DB-H, AI-G, AI-H, AI-I], validates: [INT-T04], supersedes: [INT-C-OLD] }
@@ -70,6 +73,7 @@ documents:
     title: INT統合研究：セキュリティ境界
     url: https://outline-wiki.pitamai.com/doc/int-tong-he-ji-shu-yan-jiu-int-af-cU7Drj9G8j
     dependsOn: [INT]
+    section: INT-D｜セキュリティ境界：F案
     status: active
     kind: decision-topic
     relations: { integrates: [AUTH, AI-H, OBS] }
@@ -77,6 +81,7 @@ documents:
     title: INT統合研究：API・型・モジュール契約
     url: https://outline-wiki.pitamai.com/doc/int-tong-he-ji-shu-yan-jiu-int-af-cU7Drj9G8j
     dependsOn: [INT]
+    section: INT-E｜API・型・モジュール間契約：F案
     status: active
     kind: decision-topic
     relations: { integrates: [FW, AUTH, DB] }
@@ -84,6 +89,7 @@ documents:
     title: INT統合研究：統合PoC・実装計画
     url: https://outline-wiki.pitamai.com/doc/int-tong-he-ji-shu-yan-jiu-int-af-cU7Drj9G8j
     dependsOn: [INT, POC-GUIDE]
+    section: INT-F｜統合PoC・実装計画：F案
     status: active
     kind: decision-topic
     relations: { validates: [INT-T04] }
