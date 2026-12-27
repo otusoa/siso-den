@@ -63,6 +63,15 @@ tasks:
       - { id: AI-H, reason: 外部送信・再送信の制御条件。 }
       - { id: AI-I, reason: 費用・予算の再判定条件。 }
     conditionalDocuments: []
+  - id: OCR-QA-06
+    title: OCR品質評価の製品基盤接続・隔離PoC
+    requiredDocuments:
+      - { id: INT, reason: RunとJobの責務分離。 }
+      - { id: AI-G, reason: 入力版固定と成果および確認の来歴。 }
+      - { id: AI-H, reason: 外部送信と送信前記録の条件。 }
+      - { id: AI-I, reason: 予算予約と照合・精算の条件。 }
+      - { id: DB-H, reason: 永続キューと再試行。 }
+    conditionalDocuments: []
   - id: INT-T09
     title: AI成果の版固定・旧成果保持・結果不明の照合
     requiredDocuments:

@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm'
+import { eq, sql, type SQLWrapper } from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import { aiArtifact, aiAttempt, aiBudget, aiRun } from './schema.ts'
 
@@ -65,9 +65,9 @@ async function recordAttempt(options: PipelineOptions, runId: string, seq: numbe
 }
 
 /** 予算の原子予約。残り枠が足りない場合は行を返さない（AI-I の予約・精算原子性）。 */
-async function reserve(options: PipelineOptions, budgetId: string, costCents: number) {
+async function reserve(options: Pick<PipelineOptions, 'db'>, budgetId: string, costCents: number, table: SQLWrapper) {
   const { rows } = await options.db.execute(sql`
-    update ${aiBudget}
+    update ${table}
       set reserved_cents = reserved_cents + ${costCents}
       where id = ${budgetId} and limit_cents - used_cents - reserved_cents >= ${costCents}
       returning reserved_cents
@@ -76,13 +76,26 @@ async function reserve(options: PipelineOptions, budgetId: string, costCents: nu
 }
 
 /** 精算。予約を減らし使用に加算する。失敗時の返却もこれを使う。 */
-async function settle(options: PipelineOptions, budgetId: string, costCents: number, charged: boolean) {
+export async function settle(options: Pick<PipelineOptions, 'db'>, budgetId: string, costCents: number, charged: boolean, table: SQLWrapper = aiBudget) {
   await options.db.execute(sql`
-    update ${aiBudget}
+    update ${table}
       set reserved_cents = reserved_cents - ${costCents},
           used_cents = used_cents + ${charged ? costCents : 0}
       where id = ${budgetId}
   `)
+}
+
+export async function authorizeReservedSend<T extends string | boolean>(
+  options: Pick<PipelineOptions, 'db'>, budgetId: string, costCents: number,
+  maySend: () => Promise<T> | T, table: SQLWrapper = aiBudget,
+) {
+  if (!await reserve(options, budgetId, costCents, table)) return { rejection: outcomes.rejectedBudget } as const
+  const permission = await maySend()
+  if (!permission) {
+    await settle(options, budgetId, costCents, false, table)
+    return { rejection: outcomes.rejectedPermission } as const
+  }
+  return { permission } as const
 }
 
 /** 成果を入力版ごとの連番で追記する。旧成果は更新も削除もしない（AI-G の元成果物非上書き）。 */
@@ -172,18 +185,11 @@ export async function executeRun(options: PipelineOptions, runId: string): Promi
   const start = options.approved.findIndex((p) => p.id === (unknownBefore?.provider ?? prior.at(-1)?.provider)) + 1
   for (const provider of options.approved.slice(start)) {
     seq += 1
-    // 予算の再判定。予約できない場合は送信しない（Fail-Closed）。
-    if (!(await reserve(options, state.budget_id, provider.costCents))) {
-      await recordAttempt(options, runId, seq, provider.id, outcomes.rejectedBudget)
-      prior.push({ seq, provider: provider.id, outcome: outcomes.rejectedBudget, usage_units: 0, cost_cents: 0, result: null })
-      await hold(options, runId)
-      return { status: 'held', attempts: toReport(prior) }
-    }
-    // 送信条件の再評価。拒否なら予約を返却して保留する。
-    if (!(await options.maySend())) {
-      await settle(options, state.budget_id, provider.costCents, false)
-      await recordAttempt(options, runId, seq, provider.id, outcomes.rejectedPermission)
-      prior.push({ seq, provider: provider.id, outcome: outcomes.rejectedPermission, usage_units: 0, cost_cents: 0, result: null })
+    const authorization = await authorizeReservedSend(options, state.budget_id, provider.costCents, () => options.maySend())
+    if (authorization.rejection) {
+      const outcome = authorization.rejection
+      await recordAttempt(options, runId, seq, provider.id, outcome)
+      prior.push({ seq, provider: provider.id, outcome, usage_units: 0, cost_cents: 0, result: null })
       await hold(options, runId)
       return { status: 'held', attempts: toReport(prior) }
     }

@@ -35,6 +35,28 @@ Usageと予約の精算は冪等に記録する。到達・請求が不明なら
 | 所見 | 部分疑義と保留の共存、対応OCR行のない脱落、IVSを含む文字範囲、座標復元不能、未実施・無効応答を保存・復元できる |
 | 送信・費用 | 拒否・許諾失効・予算不足・送信前記録失敗でモック呼び出し0件。並行予約で上限を守り、到達不明・確定失敗からの再開で重複送信・精算がない |
 
-今回は設計とコードの静的照合まで。実Providerの画像送信・課金、実史料の検出精度、本番統合は別途検証する。
+## 隔離PoCの実装と結果
+
+実装は [apps/server/poc/ocr-qa](../apps/server/poc/ocr-qa/) に置いた。手動起点は `startEvaluation`、確認の追記は `recordReview`。Graphile WorkerにはRun IDのみを渡す。既存の製品マイグレーションを専用DBに適用し、製品相当のRun・Attempt・Artifact・Budgetを使用した。確認は評価Artifactを親に持つ `ocr_evaluation_review` Artifactとして実験し、確認者と日時は既存列に保存した。専用テーブルや製品マイグレーションの追加はない。
+
+AI PoCの共通入口で予算予約と送信直前の許諾判定を行う。QA-06では予約と送信前記録を同一トランザクションに置き、Attempt IDを照合キーとする。記録をコミットしてからモックを呼ぶ。結果が不明な間は予約を保持し、再試行は同じAttemptを照合する。精算、成果保存、Runの確定を同一トランザクションにし、取消済みや権限剥奪後も判明した費用は精算する。
+
+| 確認対象 | 専用PostgreSQL 17.12・Graphile Worker 0.18.1での結果 |
+| --- | --- |
+| 入力版と再評価 | 別史料・別版・別OCR Runの入力を拒否。待機中に現行版を更新しても固定版を使用。1領域だけの再評価で別Runを作り、前回の評価と元のOCR成果を保持 |
+| 所見と確認 | 5状態、部分疑義と保留の併記、OCR行を持たない文字欠落、複数候補、IVS付き文字範囲、確認の追記を往復確認。検証済み矩形を持たない所見では申告位置のみを保存。評価と確認には正式本文への反映操作がない |
+| 権限と取消 | Worker開始前と処理中の権限剥奪、成果確定前の取消、成果確定後の取消拒否を確認 |
+| 送信と費用 | 実際にモックへ渡すDTOと送信前記録を照合。許諾拒否・予算不足・送信前記録失敗で送信0件。同一予算に対する並行Runでは1件のみ予約・精算 |
+| 停止と再試行 | Worker停止で送信途中のTaskを中断。到達不明、続くDB成果確定失敗、再試行を経て、モック再送0件・成果1件・精算1回。完了済みRunの再投入でも重複なし |
+
+再現には、空の専用ローカルDB `siso_qa06_poc` を起動し、その接続URLを `SISO_QA06_DB_URL` に設定する。テストが製品スキーマとGraphile Workerのテーブルを準備し、合成データを投入する。環境変数がなければテストはスキップする。実行コマンドは `pnpm --filter @siso-den/server exec node --test poc/ocr-qa/evaluation.test.ts`。
+
+QA-06のテスト6件、既存INT-T08/T09のAI PoC回帰テスト8件、サーバー型検査、Context索引検証が通過した。
+
+### 製品統合の前に残る条件
+
+- 今回は固定された合成画像・OCR行と製品スキーマを用いた。実原典のストレージ読取、ALTOからの行・矩形抽出、座標逆変換と復元不能時の扱いは未検証。利用者が送信する画像・テキストを、サーバーが固定原典とOCR成果から構成し検証する経路が必要。
+- 送信許諾判定はモック。製品用の権利・Provider版の管理、実送信直前ガード、失効時の通信境界、実Provider照合、料金根拠、予約滞留と再試行上限時の運用は未検証。停止検証はGraphile Workerの `stop()` とTaskの中断によるもので、OSの実シグナルや強制終了からの復旧は未検証。
+- PoCは専用DBの管理接続でJobを登録した。製品に組み込む前に制限ロールでの登録・Worker実行、既存APIから評価・確認を閲覧する際の権限と契約、レビュー記録の物理表現を確定する。実史料の検出精度、実送信と実課金も未実施。
 
 参照：[承認済み垂直スライス詳細設計](https://outline-wiki.pitamai.com/doc/1-4ru8R4e221)、[INT](https://outline-wiki.pitamai.com/doc/int-tong-he-ji-shu-yan-jiu-int-af-cU7Drj9G8j)、[AI-G](https://outline-wiki.pitamai.com/doc/ai-gai-xcUV42g8U9)、[AI-H](https://outline-wiki.pitamai.com/doc/ai-h27-Hj6ITzoSDG)、[AI-I](https://outline-wiki.pitamai.com/doc/ai-i-fei-yong-guan-li-zui-shi-hua-du-li-ji-shu-yan-jiu-ai-i1i8-IDxYwiQhnX)、[QA-01](ocr-qa-01.md)、[QA-03](ocr-qa-03.md)、[QA-05](ocr-qa-05.md)、[QA-05-2](ocr-qa-05-2.md)。
