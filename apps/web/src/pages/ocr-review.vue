@@ -9,9 +9,10 @@ import {
   listArtifactsDtoSchema,
   listSourcesDtoSchema,
 } from '@siso-den/shared'
-import type { ArtifactDetailDto, ArtifactDto, EditorialMark, SourceDto } from '@siso-den/shared'
+import type { ArtifactDetailDto, ArtifactDto, EditorialMark, EvaluationArtifactDetailDto, EvaluationFindingEntry, SourceDto } from '@siso-den/shared'
 import OcrTypesetEditor from '../components/reader/OcrTypesetEditor.vue'
 import OcrEvaluationHistory from '../components/reader/OcrEvaluationHistory.vue'
+import OcrOriginalViewer from '../components/reader/OcrOriginalViewer.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { computeGraphemeDiff } from '../utils/grapheme-diff'
 
@@ -85,7 +86,49 @@ const compareError = ref('')
 const referenceRevision = ref<ArtifactDto>()
 const pendingSwitch = ref<{ sourceId: number, baseId?: string } | null>(null)
 const previewPage = ref(1)
-const previewFailed = ref(false)
+const mobilePane = ref<'evaluation' | 'original' | 'editor'>('evaluation')
+const evaluationWidth = ref(21)
+const editorWidth = ref(35)
+const evaluationVisible = ref(true)
+const editorVisible = ref(true)
+const evaluationHistory = ref<InstanceType<typeof OcrEvaluationHistory>>()
+const evaluationManifest = ref<EvaluationArtifactDetailDto['manifest']>()
+const evaluationFindings = ref<EvaluationFindingEntry[]>([])
+const selectedFinding = ref<EvaluationFindingEntry>()
+const focusRequest = ref(0)
+const editorGrid = ref<HTMLDivElement>()
+let resizeStart: { side: 'evaluation' | 'editor', x: number, width: number, gridWidth: number, pointerId: number } | undefined
+
+function resizePane(side: 'evaluation' | 'editor', width: number) {
+  if (side === 'evaluation') evaluationWidth.value = Math.max(18, Math.min(30, width))
+  else editorWidth.value = Math.max(26, Math.min(40, width))
+}
+
+function startPaneResize(event: PointerEvent, side: 'evaluation' | 'editor') {
+  const gridWidth = editorGrid.value?.clientWidth
+  if (event.button !== 0 || !gridWidth || resizeStart) return
+  const handle = event.currentTarget as HTMLElement
+  handle.setPointerCapture(event.pointerId)
+  resizeStart = { side, x: event.clientX, width: side === 'evaluation' ? evaluationWidth.value : editorWidth.value, gridWidth, pointerId: event.pointerId }
+}
+
+function movePaneResize(event: PointerEvent) {
+  if (resizeStart?.pointerId !== event.pointerId) return
+  const { side, x, width, gridWidth } = resizeStart
+  const delta = (event.clientX - x) / gridWidth * 100
+  resizePane(side, width + (side === 'evaluation' ? delta : -delta))
+}
+
+function endPaneResize(event: PointerEvent) {
+  if (resizeStart?.pointerId === event.pointerId) resizeStart = undefined
+}
+
+function resizePaneByKey(event: KeyboardEvent, side: 'evaluation' | 'editor') {
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+  event.preventDefault()
+  const delta = event.key === 'ArrowRight' ? 2 : -2
+  resizePane(side, side === 'evaluation' ? evaluationWidth.value + delta : editorWidth.value - delta)
+}
 
 const sourceId = computed(() => {
   const raw = typeof route.query.id === 'string' ? Number(route.query.id) : NaN
@@ -115,8 +158,44 @@ const previewPages = computed(() => {
 const previewUrl = computed(() => {
   const fileId = selectedBase.value?.originalFileId
   if (!fileId || !selectedSource.value) return ''
-  return `/api/sources/${selectedSource.value.id}/originals/${encodeURIComponent(fileId)}/preview?page=${previewPage.value}`
+  return `/api/sources/${selectedSource.value.id}/originals/${encodeURIComponent(fileId)}/preview?page=${previewPage.value}&basis=rendered_page_pixels`
 })
+const previewAlto = computed(() => {
+  const pages: unknown[] = Array.isArray(selectedBase.value?.body.pages) ? selectedBase.value.body.pages : []
+  for (const page of pages) {
+    if (!page || typeof page !== 'object' || !('page' in page) || page.page !== previewPage.value) continue
+    if ('width' in page && 'height' in page && 'renderScale' in page && typeof page.width === 'number'
+      && typeof page.height === 'number' && typeof page.renderScale === 'number') {
+      return { width: page.width, height: page.height, renderScale: page.renderScale }
+    }
+  }
+})
+
+function updateEvaluationOverlay(manifest: typeof evaluationManifest.value, findings: EvaluationFindingEntry[], selected?: EvaluationFindingEntry) {
+  evaluationManifest.value = manifest
+  evaluationFindings.value = findings
+  selectedFinding.value = selected
+}
+
+watch(selectedBaseId, () => {
+  updateEvaluationOverlay(undefined, [])
+  focusRequest.value = 0
+})
+
+function locateFinding(finding: EvaluationFindingEntry) {
+  if (!previewPages.value.includes(finding.page)) return
+  selectedFinding.value = finding
+  leftView.value = 'image'
+  mobilePane.value = 'original'
+  previewPage.value = finding.page
+  focusRequest.value++
+}
+
+function selectMarker(finding: EvaluationFindingEntry) {
+  evaluationHistory.value?.selectFromImage(finding)
+  evaluationVisible.value = true
+  mobilePane.value = 'evaluation'
+}
 
 const canEditOnSource = computed(() => {
   const s = selectedSource.value
@@ -217,11 +296,10 @@ async function resetEditorForSeries() {
   referenceRevision.value = undefined
   compareItems.value = []
   compareIds.value = []
-  leftView.value = 'ocr'
   const base = selectedBase.value
   if (!base || !detail.value) return
+  leftView.value = base.originalFileId ? 'image' : 'ocr'
   previewPage.value = previewPages.value[0] ?? 1
-  previewFailed.value = false
 
   const headId = detail.value.editorial.headArtifactId
   adoptTargetId.value = headId ?? ''
@@ -526,7 +604,6 @@ function changePreviewPage(delta: number) {
   const index = Math.max(0, list.indexOf(previewPage.value)) + delta
   if (index >= 0 && index < list.length) {
     previewPage.value = list[index]!
-    previewFailed.value = false
   }
 }
 
@@ -639,11 +716,6 @@ onBeforeUnmount(() => page.abort())
         </CollapsibleRoot>
 
         <template v-if="selectedBase && detail">
-          <OcrEvaluationHistory
-            v-if="selectedBase.runId && selectedBase.sourceId === sourceId"
-            :key="selectedBase.id" :source-id="selectedBase.sourceId" :version="selectedBase.outputVersion"
-            :ocr-run-id="selectedBase.runId" :alto-artifact-id="selectedBase.id"
-          />
           <!-- 校訂履歴（直線の系統） -->
           <CollapsibleRoot v-model:open="historyOpen" as="section" class="card disclosure" aria-labelledby="history-heading">
             <h2 id="history-heading" class="disclosure-heading">
@@ -675,7 +747,35 @@ onBeforeUnmount(() => page.abort())
               <p class="status-text" role="status">{{ dirty ? '● 編集中（未保存の変更があります）' : '保存済みの状態です' }}</p>
             </div>
 
-            <div class="editor-grid">
+            <div class="mobile-panes" role="group" aria-label="作業領域">
+              <button type="button" :aria-pressed="mobilePane === 'evaluation'" @click="mobilePane = 'evaluation'">評価</button>
+              <button type="button" :aria-pressed="mobilePane === 'original'" @click="mobilePane = 'original'">原典・OCR</button>
+              <button type="button" :aria-pressed="mobilePane === 'editor'" @click="mobilePane = 'editor'">校訂</button>
+            </div>
+            <div class="desktop-pane-controls">
+              <label><input v-model="evaluationVisible" type="checkbox"> 評価を表示</label>
+              <label><input v-model="editorVisible" type="checkbox"> 校訂を表示</label>
+            </div>
+            <div
+              ref="editorGrid" class="editor-grid" :data-mobile-pane="mobilePane"
+              :class="{ 'hide-evaluation': !evaluationVisible, 'hide-editor': !editorVisible }"
+              :style="{ '--evaluation-width': evaluationWidth + '%', '--editor-width': editorWidth + '%' }"
+            >
+              <div class="pane evaluation-pane">
+                <OcrEvaluationHistory
+                  v-if="selectedBase.runId && selectedBase.sourceId === sourceId"
+                  :key="selectedBase.id" ref="evaluationHistory" :source-id="selectedBase.sourceId" :version="selectedBase.outputVersion"
+                  :ocr-run-id="selectedBase.runId" :alto-artifact-id="selectedBase.id"
+                  @overlay="updateEvaluationOverlay" @locate="locateFinding"
+                />
+                <div
+                  class="pane-edge evaluation-edge" role="separator" aria-orientation="vertical" aria-label="評価欄の幅"
+                  tabindex="0" :aria-valuenow="Math.round(evaluationWidth)" aria-valuemin="18" aria-valuemax="30"
+                  @pointerdown.prevent="startPaneResize($event, 'evaluation')" @pointermove="movePaneResize"
+                  @pointerup="endPaneResize" @pointercancel="endPaneResize" @lostpointercapture="endPaneResize"
+                  @keydown="resizePaneByKey($event, 'evaluation')"
+                />
+              </div>
               <div class="pane left-pane">
                 <div class="reference-heading flex items-center justify-between flex-wrap gap-2">
                   <h3 class="pane-sub">参照欄</h3>
@@ -685,7 +785,7 @@ onBeforeUnmount(() => page.abort())
                 </div>
                 <div class="switch-bar flex flex-wrap gap-2" role="group" aria-label="参照欄の表示切替">
                   <button type="button" :aria-pressed="leftView === 'ocr'" @click="leftView = 'ocr'">OCRの基礎結果</button>
-                  <button type="button" :aria-pressed="leftView === 'image'" @click="leftView = 'image'; previewFailed = false">原典画像</button>
+                  <button type="button" :aria-pressed="leftView === 'image'" @click="leftView = 'image'">原典画像</button>
                   <button type="button" :aria-pressed="leftView === 'xml'" @click="leftView = 'xml'">生XML・ALTO</button>
                   <button v-if="referenceRevision" type="button" :aria-pressed="leftView === 'revision'" @click="leftView = 'revision'">選んだ校訂版</button>
                   <button v-if="leftView === 'ocr' && canEditOnSource && textOfArtifact(selectedBase)" ref="copyOcrButton" class="copy-ocr" type="button" :disabled="saving" @click="copyOcrToEditor()">OCR本文を編集欄に写す →</button>
@@ -703,22 +803,28 @@ onBeforeUnmount(() => page.abort())
                   <div class="pre-text reading-text" :class="{ 'vertical-reading': leftOcrTypeset }">{{ textOfArtifact(selectedBase) }}</div>
                 </div>
 
-                <div v-else-if="leftView === 'image'" class="image-body">
-                  <h3 class="pane-sub">原典ページの画像（原典の内容は変更されません）</h3>
+                <div v-show="leftView === 'image'" class="image-body">
+                  <h3 class="pane-sub">原典ページの画像</h3>
                   <div class="flex flex-wrap items-center gap-2 mb-2">
                     <button type="button" :disabled="previewPages.indexOf(previewPage) <= 0" @click="changePreviewPage(-1)">前のページ</button>
                     <label>ページ
-                      <select v-model.number="previewPage" @change="previewFailed = false">
+                      <select v-model.number="previewPage">
                         <option v-for="p in previewPages" :key="p" :value="p">{{ p }}</option>
                       </select>
                     </label>
                     <button type="button" :disabled="previewPages.indexOf(previewPage) >= previewPages.length - 1" @click="changePreviewPage(1)">次のページ</button>
                   </div>
-                  <p v-if="previewFailed" role="alert">原典画像を表示できませんでした。</p>
-                  <img v-if="previewUrl && !previewFailed" :src="previewUrl" alt="原典ページの画像" class="original-image" @error="previewFailed = true">
+                  <OcrOriginalViewer
+                    v-if="previewUrl" :key="selectedBase.id + ':' + previewUrl" :url="previewUrl" :page="previewPage"
+                    :original-sha256="typeof selectedBase.body.inputSha256 === 'string' ? selectedBase.body.inputSha256 : undefined"
+                    :alto="previewAlto" :manifest="evaluationManifest" :findings="evaluationFindings"
+                    :selected="selectedFinding" :focus-request="focusRequest" :can-select="canEditOnSource"
+                    @marker="selectMarker"
+                  />
+                  <p v-else>原典画像の情報がありません。</p>
                 </div>
 
-                <div v-else-if="leftView === 'xml'" class="xml-body">
+                <div v-if="leftView === 'xml'" class="xml-body">
                   <label class="xml-select">表示するXML
                     <select v-model="xmlKind">
                       <option value="alto">ALTO 4.4（正本候補）</option>
@@ -728,13 +834,20 @@ onBeforeUnmount(() => page.abort())
                   <div class="pre-text xml-text">{{ xmlKind === 'alto' ? altoXml : rawXml }}</div>
                 </div>
 
-                <div v-else class="reading-body">
+                <div v-else-if="leftView === 'revision'" class="reading-body">
                   <h3 class="pane-sub">校訂版（{{ referenceRevision ? formatTime(referenceRevision.createdAt) : '' }}・読み取り専用）</h3>
                   <div class="pre-text reading-text">{{ textOfArtifact(referenceRevision) }}</div>
                 </div>
               </div>
 
               <div class="pane right-pane">
+                <div
+                  class="pane-edge editor-edge" role="separator" aria-orientation="vertical" aria-label="校訂欄の幅"
+                  tabindex="0" :aria-valuenow="Math.round(editorWidth)" aria-valuemin="26" aria-valuemax="40"
+                  @pointerdown.prevent="startPaneResize($event, 'editor')" @pointermove="movePaneResize"
+                  @pointerup="endPaneResize" @pointercancel="endPaneResize" @lostpointercapture="endPaneResize"
+                  @keydown="resizePaneByKey($event, 'editor')"
+                />
                 <OcrTypesetEditor
                   ref="typesetEditor"
                   v-model:text="draftText"
@@ -897,14 +1010,10 @@ onBeforeUnmount(() => page.abort())
 .reading-body .reading-text { box-sizing: border-box; height: var(--ocr-pane-height); }
 .xml-text { font-size: 0.85rem; font-family: monospace; }
 
-.original-image {
-  display: block;
-  max-width: 100%;
-  height: auto;
-  border: 1px solid var(--rule);
-  border-radius: 0.5rem;
-  background: var(--paper);
-}
+.mobile-panes, .desktop-pane-controls { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-block: 0.65rem; }
+.desktop-pane-controls { display: none; }
+.pane-edge { display: none; }
+.mobile-panes button[aria-pressed='true'] { background: var(--paper); font-weight: 700; }
 
 select:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 .save-status { margin-top: 0.5rem; font-weight: 700; color: var(--ink); }
@@ -918,7 +1027,31 @@ select { min-height: 2.75rem; max-width: 100%; border-radius: 0.5rem; padding-in
 }
 
 @media (min-width: 72rem) {
-  .editor-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .editor-grid { grid-template-columns: minmax(0, var(--evaluation-width)) minmax(0, 1fr) minmax(0, var(--editor-width)); }
+  .editor-grid.hide-evaluation { grid-template-columns: minmax(0, 1fr) minmax(0, var(--editor-width)); }
+  .editor-grid.hide-editor { grid-template-columns: minmax(0, var(--evaluation-width)) minmax(0, 1fr); }
+  .editor-grid.hide-evaluation.hide-editor { grid-template-columns: minmax(0, 1fr); }
+  .hide-evaluation > .evaluation-pane, .hide-editor > .right-pane, .mobile-panes { display: none; }
+  .desktop-pane-controls { display: flex; }
+  .evaluation-pane, .right-pane { position: relative; }
+  .pane-edge {
+    display: block;
+    position: absolute;
+    inset-block: 0;
+    width: 1rem;
+    cursor: col-resize;
+    touch-action: none;
+    z-index: 1;
+  }
+  .evaluation-edge { inset-inline-end: -1rem; }
+  .editor-edge { inset-inline-start: -1rem; }
+  .pane-edge::after { content: ''; display: block; margin-inline: auto; width: 1px; height: 100%; background: var(--rule); }
+  .pane-edge:hover::after, .pane-edge:focus-visible::after, .pane-edge:active::after { width: 2px; background: var(--accent); }
+}
+@media (width < 72rem) {
+  .editor-grid:not([data-mobile-pane='evaluation']) > .evaluation-pane,
+  .editor-grid:not([data-mobile-pane='original']) > .left-pane,
+  .editor-grid:not([data-mobile-pane='editor']) > .right-pane { display: none; }
 }
 
 .vertical-reading {

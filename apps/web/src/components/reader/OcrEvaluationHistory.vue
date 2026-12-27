@@ -8,6 +8,10 @@ import {
 } from '@siso-den/shared'
 
 const props = defineProps<{ sourceId: number, version: number, ocrRunId: string, altoArtifactId: string }>()
+const emit = defineEmits<{
+  overlay: [manifest: EvaluationArtifactDetailDto['manifest'] | undefined, findings: EvaluationFindingEntry[], selected: EvaluationFindingEntry | undefined]
+  locate: [finding: EvaluationFindingEntry]
+}>()
 const history = ref<EvaluationHistoryDto['runs']>([])
 const selectedRunId = ref<string>()
 const detail = ref<EvaluationArtifactDetailDto>()
@@ -59,6 +63,13 @@ const findings = computed(() => (detail.value?.findings ?? []).filter(finding =>
 watch(findings, rows => {
   if (!selectedFinding.value || !rows.includes(selectedFinding.value)) selectedFinding.value = rows[0]
 })
+
+watch([detail, findings, selectedFinding], () => emit('overlay', detail.value?.manifest, findings.value, selectedFinding.value))
+
+function selectFromImage(finding: EvaluationFindingEntry) {
+  selectedFinding.value = findings.value.find(row => row.id === finding.id && row.regionId === finding.regionId)
+}
+defineExpose({ selectFromImage })
 
 watch(refresh, async (_, __, onCleanup) => {
   const request = new AbortController()
@@ -165,7 +176,7 @@ watch([() => selectedRun.value?.artifactId, retryDetail], async ([id], _, onClea
         <div v-else class="findings">
           <ul aria-label="所見一覧">
             <li v-for="finding in findings" :key="JSON.stringify([finding.regionId, finding.id])">
-              <button type="button" :aria-pressed="selectedFinding === finding" @click="selectedFinding = finding">
+              <button type="button" :aria-pressed="selectedFinding === finding" @click="selectedFinding = finding; emit('locate', finding)">
                 {{ finding.page }}ページ · {{ label(finding) }} · {{ reviewsOf(finding).length ? judgmentLabel[reviewsOf(finding).at(-1)!.judgment] : '未確認' }}
                 <span class="excerpt">{{ regionOf(finding)?.text }}</span>
               </button>
@@ -212,6 +223,7 @@ header { justify-content: space-between; }
 .step { white-space: nowrap; }
 button { border: 1px solid #cdbda8; padding: 0.35rem 0.6rem; border-radius: 0.3rem; }
 .step[data-state='active'], button[aria-pressed='true'] { background: #eee1cd; border-color: #8a6d45; }
+.evaluation { container-type: inline-size; margin: 0; }
 .findings { display: grid; gap: 1rem; margin-block-start: 0.75rem; }
 .findings > ul { list-style: none; margin: 0; padding: 0.2rem; max-height: 15rem; overflow: auto; }
 .findings > ul button { width: 100%; text-align: start; margin-block-end: 0.25rem; }
@@ -219,7 +231,7 @@ button { border: 1px solid #cdbda8; padding: 0.35rem 0.6rem; border-radius: 0.3r
 .verbatim { white-space: pre-wrap; overflow-wrap: anywhere; }
 dd { margin: 0 0 0.55rem; }
 dt { font-weight: 600; }
-@media (min-width: 48rem) {
+@container (min-width: 33rem) {
   .findings { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
 }
 </style>

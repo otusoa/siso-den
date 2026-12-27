@@ -174,12 +174,19 @@ from ocr_alto import convert_bytes, schema_from_files
 out = Path(sys.argv[2])
 img = Image.new('RGB', (300, 400), 'white')
 d = ImageDraw.Draw(img)
-d.rectangle((20, 20, 100, 50), fill='black')
+d.rectangle((20, 20, 99, 49), fill='black')
 d.rectangle((20, 80, 120, 110), fill='gray')
 buf = BytesIO()
 img.save(buf, format='PDF', resolution=300)
 with closing(pdfium.PdfDocument(buf.getvalue())) as pdf:
+    with closing(pdfium.PdfDocument(buf.getvalue())) as duplicate:
+        pdf.import_pages(duplicate, [0])
+    with closing(pdf[1]) as rotated:
+        rotated.set_rotation(90)
     pdf.save(out / 'fixture.pdf')
+exif = Image.Exif()
+exif[274] = 6
+img.save(out / 'oriented.jpg', exif=exif)
 schema = schema_from_files(Path(sys.argv[3]) / 'alto-4-4.xsd', Path(sys.argv[3]) / 'xlink.xsd')
 with closing(pdfium.PdfDocument(str(out / 'fixture.pdf'))) as pdf:
     p = pdf[0]
@@ -189,6 +196,9 @@ with closing(pdfium.PdfDocument(str(out / 'fixture.pdf'))) as pdf:
         rendered = bm.to_pil().convert('RGB')
     w, h = rendered.size
     p.close()
+    with closing(pdf[1]) as rotated:
+        with closing(rotated.render(scale=scale)) as bm:
+            rotated_w, rotated_h = bm.to_pil().size
 raw = ('<OCRDATASET><PAGE WIDTH="%d" HEIGHT="%d">'
        '<LINE X="20" Y="20" WIDTH="80" HEIGHT="30" ORDER="1" STRING="葛字"/>'
        '<LINE X="20" Y="80" WIDTH="100" HEIGHT="30" ORDER="2" STRING="神理"/>'
@@ -196,10 +206,14 @@ raw = ('<OCRDATASET><PAGE WIDTH="%d" HEIGHT="%d">'
 raw_b = raw.encode()
 alto_b, _ = convert_bytes(raw_b, 1, True, schema)
 alto = alto_b.decode()
+raw2 = raw.replace('WIDTH="%d" HEIGHT="%d"' % (w, h), 'WIDTH="%d" HEIGHT="%d"' % (rotated_w, rotated_h)).encode()
+alto2, _ = convert_bytes(raw2, 2, True, schema)
 out.joinpath('fixture.json').write_text(json.dumps({
     'width': w, 'height': h, 'renderScale': scale, 'vertical': True,
     'rawXml': raw_b.decode(), 'rawSha256': sha256(raw_b).hexdigest(),
     'altoXml': alto, 'altoSha256': sha256(alto_b).hexdigest(),
+    'second': {'width': rotated_w, 'height': rotated_h, 'rawXml': raw2.decode(), 'rawSha256': sha256(raw2).hexdigest(),
+               'altoXml': alto2.decode(), 'altoSha256': sha256(alto2).hexdigest()},
 }), encoding='utf-8')
 `, 'utf8')
   const config = getOcrConfig()
@@ -207,6 +221,7 @@ out.joinpath('fixture.json').write_text(json.dumps({
   const fixture = JSON.parse(await readFile(join(storageRoot, 'fixture.json'), 'utf8')) as {
     width: number; height: number; renderScale: number; vertical: boolean
     rawXml: string; rawSha256: string; altoXml: string; altoSha256: string
+    second: { width: number; height: number; rawXml: string; rawSha256: string; altoXml: string; altoSha256: string }
   }
   const pdfPath = join(storageRoot, 'fixture.pdf')
   const pdfBytes = await readFile(pdfPath)
@@ -302,13 +317,15 @@ out.joinpath('fixture.json').write_text(json.dumps({
       engine: 'ndlocr-lite', engineVersion: '2.0.0', device: 'cpu',
       inputOriginalFileId: entry.id, inputSha256: entry.sha256,
     }
-    const rawBody = { ...common, pages: [{ page: 1, xml: fixture.rawXml, sha256: fixture.rawSha256 }] }
+    const rawBody = { ...common, pages: [fixture, fixture.second].map((entry, i) => ({
+      page: i + 1, xml: entry.rawXml, sha256: entry.rawSha256,
+    })) }
     const altoBody = {
       ...common, format: 'alto-4.4', schemaVersion: '4.4', coordinateBasis: 'rendered_page_pixels',
-      pages: [{
-        page: 1, xml: fixture.altoXml, sha256: fixture.altoSha256, width: fixture.width, height: fixture.height,
+      pages: [fixture, fixture.second].map((entry, i) => ({
+        page: i + 1, xml: entry.altoXml, sha256: entry.altoSha256, width: entry.width, height: entry.height,
         vertical: fixture.vertical, renderScale: fixture.renderScale, lineCount: 2, text: '葛字神理',
-      }],
+      })),
     }
     const ocrRunId = (await adminPool.query<{ id: string }>(
       `insert into siso.runs (kind, source_id, input_version, original_file_id, created_by, status, finalized_at)
@@ -810,6 +827,75 @@ out.joinpath('fixture.json').write_text(json.dumps({
     assert.equal(humanRevision.status, 201)
   })
 
+  await t.test('校訂保存はロック後の公開範囲・利用者状態で認可し、OCCを維持する', async () => {
+    const path = `/api/artifacts/${main.altoId}/revisions`
+    const request = { text: '保存前の草稿', baseVersionId: null }
+    const count = async () => (await adminPool.query(`
+      select (select count(*) from siso.artifacts where source_id = $1 and kind = 'ocr_revised') as revisions,
+             (select count(*) from siso.artifact_adoptions where source_id = $1) as adoptions
+    `, [main.sourceId])).rows[0]
+    const before = await count()
+
+    for (const [role, stopped] of [['member', false], ['researcher', true]] as const) {
+      await adminPool.query('update siso.auth_user set role = $1, stopped = $2 where id = $3', [role, stopped, revocable.id])
+      const result = await post(path, request, revocable.cookie)
+      assert.ok([401, 403, 404].includes(result.status))
+    }
+    await adminPool.query("update siso.auth_user set role = 'researcher', stopped = false where id = $1", [revocable.id])
+
+    const blocker = await adminPool.connect()
+    try {
+      await blocker.query('begin')
+      await blocker.query("update siso.sources set visibility = 'owner' where id = $1", [main.sourceId])
+      const save = post(path, request, researcher.cookie)
+      let waiting = false
+      for (let attempt = 0; attempt < 100 && !waiting; attempt++) {
+        await delay(50)
+        const result = await adminPool.query(
+          "select 1 from pg_stat_activity where wait_event_type = 'Lock' and query like 'select %visibility%from %sources%for share'",
+        )
+        waiting = !!result.rowCount
+      }
+      await blocker.query('commit')
+      assert.equal((await save).status, 403)
+      assert.ok(waiting, '校訂の保存は史料行のロックを待つ')
+      assert.equal((await post(path, request, researcher.cookie)).status, 404)
+    } finally {
+      await blocker.query('rollback')
+      blocker.release()
+      await adminPool.query("update siso.sources set visibility = 'researcher' where id = $1", [main.sourceId])
+    }
+    assert.equal((await post(path, request, researcher.cookie)).status, 409)
+    assert.deepEqual(await count(), before)
+  })
+
+  await t.test('原典プレビューの描画情報はPDFの回転と画像の格納方向を区別する', async () => {
+    const preview = (fileId: string, page: number) =>
+      `${origin}/api/sources/${main.sourceId}/originals/${fileId}/preview?page=${page}&basis=rendered_page_pixels`
+    const headers = { cookie: researcher.cookie }
+    const rotated = await fetch(preview(main.originalFileId, 2), { headers })
+    assert.equal(rotated.status, 200)
+    assert.deepEqual(JSON.parse(rotated.headers.get('x-siso-page-frame') ?? 'null'), {
+      page: 2, width: fixture.second.width, height: fixture.second.height, rotation: 90,
+      renderScale: fixture.renderScale, originalSha256: pdfSha, basis: 'rendered_page_pixels',
+    })
+    const entry = await stageOriginal(storageRoot, await readFile(join(storageRoot, 'oriented.jpg')))
+    await publishOriginal(storageRoot, entry)
+    await discardStagedOriginal(storageRoot, entry)
+    await adminPool.query(
+      "insert into siso.original_files (id, source_id, version, filename, size, sha256, mime_type) values ($1, $2, 1, 'oriented.jpg', $3, $4, 'image/jpeg')",
+      [entry.id, main.sourceId, entry.size, entry.sha256],
+    )
+    const image = await fetch(preview(entry.id, 1), { headers })
+    assert.equal(image.status, 200)
+    assert.equal(image.headers.get('content-type'), 'image/png')
+    const frame = JSON.parse(image.headers.get('x-siso-page-frame') ?? 'null')
+    const png = Buffer.from(await image.arrayBuffer())
+    assert.deepEqual([frame.width, frame.height, frame.rotation], [300, 400, 0])
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [300, 400])
+    assert.equal((await fetch(preview(entry.id, 1), { headers: { cookie: member.cookie } })).status, 404)
+  })
+
   await t.test('PC・モバイルで評価履歴を切り替え、旧詳細の応答を破棄する', {
     skip: process.env.SISO_QA07_BROWSER !== '1',
     timeout: 110_000,
@@ -854,13 +940,128 @@ out.joinpath('fixture.json').write_text(json.dumps({
       releaseSlow()
       assert.equal(await triggers.nth(next!.index).getAttribute('data-state'), 'active')
       await page.getByText('AIの根拠', { exact: true }).waitFor()
-      await page.setViewportSize({ width: 390, height: 844 })
+      const findingList = page.getByLabel('所見一覧').getByRole('button')
+      await findingList.first().click()
+      const viewer = page.locator('.viewer-frame[data-state="ready"]')
+      const marker = viewer.locator('.finding-marker')
+      await marker.waitFor()
+      await findingList.nth(1).click()
+      await marker.click()
+      assert.equal(await findingList.first().getAttribute('aria-pressed'), 'true')
+      const measure = () => page.evaluate(() => {
+        const canvas = document.querySelector<HTMLCanvasElement>('.viewer-host canvas')!
+        const marker = document.querySelector<SVGRectElement>('.finding-marker')!.getBoundingClientRect()
+        const bounds = canvas.getBoundingClientRect()
+        const pixels = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data
+        const scaleX = bounds.width / canvas.width
+        const scaleY = bounds.height / canvas.height
+        let left = canvas.width, top = canvas.height, right = 0, bottom = 0
+        for (let y = 0; y < canvas.height; y++) {
+          for (let x = 0; x < canvas.width; x++) {
+            const i = (y * canvas.width + x) * 4
+            if (pixels[i + 3] < 200 || pixels[i] > 45 || pixels[i + 1] > 45 || pixels[i + 2] > 45) continue
+            left = Math.min(left, x)
+            top = Math.min(top, y)
+            right = Math.max(right, x + 1)
+            bottom = Math.max(bottom, y + 1)
+          }
+        }
+        return Math.max(
+          Math.abs(bounds.left + left * scaleX - marker.left), Math.abs(bounds.top + top * scaleY - marker.top),
+          Math.abs(bounds.left + right * scaleX - marker.right), Math.abs(bounds.top + bottom * scaleY - marker.bottom),
+        )
+      })
+      const errors: number[] = []
+      await page.getByRole('button', { name: '全体を表示', exact: true }).click()
+      await delay(750)
+      errors.push(await measure())
+      await findingList.first().click()
+      await page.getByRole('button', { name: '拡大', exact: true }).click()
+      await delay(750)
+      errors.push(await measure())
+      const box = await viewer.boundingBox()
+      assert.ok(box)
+      await page.mouse.move(box.x + box.width * 0.7, box.y + box.height * 0.3)
+      await page.mouse.down()
+      await page.mouse.move(box.x + box.width * 0.7 - 12, box.y + box.height * 0.3 + 14, { steps: 5 })
+      await page.mouse.up()
+      await delay(750)
+      errors.push(await measure())
+      const edge = page.getByRole('separator', { name: '評価欄の幅' })
+      await edge.scrollIntoViewIfNeeded()
+      const edgeBox = await edge.boundingBox()
+      assert.ok(edgeBox)
+      const edgeY = Math.max(60, edgeBox.y + 60)
+      await page.mouse.move(edgeBox.x + edgeBox.width / 2, edgeY)
+      await page.mouse.down()
+      await page.mouse.move(edgeBox.x + edgeBox.width / 2 + 35, edgeY, { steps: 5 })
+      await page.mouse.up()
+      assert.ok(Number(await edge.getAttribute('aria-valuenow')) > 21)
+      await page.getByRole('button', { name: '全体を表示', exact: true }).click()
+      await delay(750)
+      errors.push(await measure())
+      console.log(`座標誤差 CSS px（全体・拡大・パン・幅変更） ${errors.map(error => error.toFixed(3)).join(' / ')}`)
+      assert.ok(errors.every(error => error <= 2), JSON.stringify(errors))
+
+      await page.getByRole('button', { name: '矩形を選択', exact: true }).click()
+      await marker.scrollIntoViewIfNeeded()
+      const dragBox = await marker.boundingBox()
+      assert.ok(dragBox)
+      await page.mouse.move(dragBox.x, dragBox.y)
+      await page.mouse.down()
+      await page.mouse.move(dragBox.x + dragBox.width, dragBox.y + dragBox.height, { steps: 6 })
+      await page.mouse.up()
+      const manual = page.getByTestId('manual-region')
+      await manual.waitFor()
+      const result = (await manual.textContent()).match(/手動選択 · 1ページ · (\d+), (\d+), (\d+), (\d+) px/)
+      assert.ok(result)
+      const [x, y, width, height] = result.slice(1).map(Number)
+      // ブラウザがポインターイベントをCSSピクセルへ丸めるため、端点で誤差を測る。
+      const endpointError = Math.max(Math.abs(x - 20), Math.abs(y - 20), Math.abs(x + width - 100), Math.abs(y + height - 50))
+      assert.ok(endpointError <= 1, `手動矩形の端点誤差 ${endpointError} 原典px`)
+      const selectedBox = await viewer.locator('.manual-marker').boundingBox()
+      assert.ok(selectedBox)
+      // 操作欄の折り返しでビューア自体が移動する場合も、同じ描画時点で画像内の位置を比較する。
+      const referenceBox = await marker.boundingBox()
+      assert.ok(referenceBox)
+      const dragError = Math.max(Math.abs(selectedBox.x - referenceBox.x), Math.abs(selectedBox.y - referenceBox.y),
+        Math.abs(selectedBox.x + selectedBox.width - referenceBox.x - referenceBox.width),
+        Math.abs(selectedBox.y + selectedBox.height - referenceBox.y - referenceBox.height))
+      console.log(`手動矩形の往復誤差 ${dragError.toFixed(3)} CSS px、端点 ${endpointError} 原典px`)
+      assert.ok(dragError <= 2)
+      await page.getByRole('button', { name: '選択範囲を解除' }).click()
+      assert.equal(await manual.count(), 0)
+      await page.getByRole('button', { name: '次のページ', exact: true }).click()
+      await viewer.waitFor()
+      assert.equal(await viewer.locator('.finding-marker').count(), 0)
+      await findingList.first().click()
+      await marker.waitFor()
+      await triggers.first().click()
+      assert.equal(await viewer.locator('.finding-marker').count(), 0)
       await triggers.nth(next!.index).click()
-      await page.getByLabel('所見一覧').getByRole('button').first().click()
+      await marker.waitFor()
+
+      await page.setViewportSize({ width: 390, height: 844 })
+      const mobile = page.getByRole('group', { name: '作業領域' })
+      await mobile.getByRole('button', { name: '原典・OCR' }).click()
+      await marker.waitFor()
+      await marker.click()
       await page.getByLabel('所見詳細').waitFor()
-      await page.getByRole('button', { name: '原典画像', exact: true }).click()
-      await page.locator('img.original-image').waitFor()
-      await page.locator('.ocr-editor-content .ProseMirror').fill('統合検証の校訂本文')
+      await mobile.getByRole('button', { name: '校訂', exact: true }).click()
+      const editor = page.locator('.ocr-editor-content .ProseMirror')
+      await editor.fill('統合検証の校訂本文')
+      await page.getByTestId('draft-diff-open').click()
+      await page.getByTestId('draft-diff-content').waitFor()
+      const base = await api(`/api/artifacts/${main.altoId}`, {}, researcher.cookie)
+      const baseVersionId = (base.body as { editorial: { headArtifactId: string } }).editorial.headArtifactId
+      assert.equal((await post(`/api/artifacts/${main.altoId}/revisions`, {
+        text: '別の研究者が保存した本文', baseVersionId,
+      }, owner.cookie)).status, 201)
+      await page.getByTestId('save-button').click()
+      await page.getByText(/あなたの入力内容は消えていません/).waitFor()
+      assert.equal(await editor.textContent(), '統合検証の校訂本文')
+      await page.getByRole('button', { name: '最新の校訂版を読み込む' }).click()
+      await page.getByText(/右のあなたの入力は残っています/).waitFor()
       await page.getByTestId('save-button').click()
       await page.getByText(/新しい校訂版として保存しました/).waitFor()
       await page.getByTestId('adopt-open-button').click()

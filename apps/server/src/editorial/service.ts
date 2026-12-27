@@ -52,7 +52,12 @@ export async function createEditorialRevision(
       if (found.artifact.kind !== 'ocr_alto') {
         throw new AbortOperationError({ status: 400, code: 'INVALID_BASE_ARTIFACT', message: '校訂の基礎にはALTO成果を指定してください' })
       }
-      if (!canEditRevision(input.actor, found.visibility)) {
+      // 採用と同じ順序で史料・利用者をロックし、公開範囲と権限の最新値で再判定する。
+      const [lockedSource] = await tx.select({ visibility: sources.visibility }).from(sources)
+        .where(eq(sources.id, found.artifact.sourceId)).for('share')
+      const [actor] = await tx.select({ id: user.id, role: user.role, stopped: user.stopped }).from(user)
+        .where(eq(user.id, input.actor.id)).for('share')
+      if (!lockedSource || !canEditRevision(actor, lockedSource.visibility)) {
         throw new AbortOperationError({ status: 403, code: 'FORBIDDEN', message: '校訂の編集には研究者またはオーナー権限が必要です' })
       }
 

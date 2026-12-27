@@ -25,6 +25,14 @@ const headers = (contentType: string, length: number) => ({
   'content-security-policy': "default-src 'none'",
 })
 
+const renderedPages = z.object({ pages: z.array(z.object({
+  page: z.number().int().positive(),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+  rotation: z.number().int(),
+  renderScale: z.number().positive(),
+})) })
+
 // 原典のページプレビュー GET /api/sources/:id/originals/:fileId/preview?page=<N>（機能5・承認済み案b）
 export default defineHandler(async (event) => {
   const reader = await authorizeSourceReader(event.req)
@@ -34,6 +42,7 @@ export default defineHandler(async (event) => {
   if (!sourceId || !fileId.success) return sourceNotFound()
 
   const url = new URL(event.req.url)
+  const coordinatePreview = url.searchParams.get('basis') === 'rendered_page_pixels'
   const page = revisionNumber(url.searchParams.get('page') ?? '1')
   if (!page) return readError('INVALID_PAGE', 'ページ番号は1以上の整数で指定してください', 400)
   const storageRoot = process.env.SISO_STORAGE_ROOT
@@ -61,21 +70,33 @@ export default defineHandler(async (event) => {
   }
 
   const isPdf = original.mimeType === 'application/pdf' || original.filename.toLowerCase().endsWith('.pdf')
-  if (isPdf) {
+  const mime = INLINE_IMAGE_MIMES[original.mimeType]
+  if (!isPdf && (!mime || page !== 1)) {
+    return readError('UNSUPPORTED_PREVIEW', 'この原典形式はページ画像として表示できません', 400)
+  }
+  if (isPdf || coordinatePreview) {
     let workDir: string | undefined
     try {
       workDir = await mkdtemp(join(tmpdir(), 'siso-preview-'))
       const outDir = join(workDir, 'out')
+      const output = isPdf ? join(outDir, `page_${String(page).padStart(4, '0')}.png`) : join(workDir, 'original.png')
       const config = getOcrConfig()
       const result = await runOcrSubprocess(config.python, [
-        join(config.repoRoot, 'lib', 'ocr_pipeline.py'), 'render-pdf',
-        '--pdf', filePath, '--pages', String(page), '--out-dir', outDir,
-      ], { cwd: workDir, timeoutMs: 60_000, graceMs: config.graceMs, maxOutputBytes: 1024 * 1024 })
+        join(config.repoRoot, 'lib', 'ocr_pipeline.py'),
+        ...(isPdf ? ['render-pdf', '--pdf', filePath, '--pages', String(page), '--out-dir', outDir]
+          : ['render-image', '--image', filePath, '--out', output]),
+      ], { cwd: workDir, timeoutMs: 60_000, graceMs: config.graceMs, maxOutputBytes: 1024 * 1024, signal: event.req.signal })
       if (result.status !== 'succeeded') {
-        return readError('INVALID_PAGE', '指定されたページは原典の範囲外です', 400)
+        return isPdf ? readError('INVALID_PAGE', '指定されたページは原典の範囲外です', 400)
+          : readError('ORIGINAL_UNAVAILABLE', '原典画像を描画できませんでした', 503)
       }
-      const png = await readFile(join(outDir, `page_${String(page).padStart(4, '0')}.png`))
-      return new Response(new Uint8Array(png), { headers: headers('image/png', png.length) })
+      const info = renderedPages.parse(JSON.parse(result.stdout)).pages.find(item => item.page === page)
+      if (!info) return readError('ORIGINAL_UNAVAILABLE', '描画したページの情報を確認できませんでした', 503)
+      const png = await readFile(output)
+      return new Response(new Uint8Array(png), { headers: {
+        ...headers('image/png', png.length),
+        'x-siso-page-frame': JSON.stringify({ ...info, originalSha256: original.sha256, basis: 'rendered_page_pixels' }),
+      } })
     } catch {
       return readError('ORIGINAL_UNAVAILABLE', '原典ページの画像を生成できませんでした', 503)
     } finally {
@@ -83,10 +104,6 @@ export default defineHandler(async (event) => {
     }
   }
 
-  const mime = INLINE_IMAGE_MIMES[original.mimeType]
-  if (!mime || (page !== 1)) {
-    return readError('UNSUPPORTED_PREVIEW', 'この原典形式はページ画像として表示できません', 400)
-  }
   const bytes = await readFile(filePath)
   return new Response(new Uint8Array(bytes), { headers: headers(mime, bytes.length) })
 })

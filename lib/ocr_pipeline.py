@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pypdfium2 as pdfium
 from ocr_alto import ALTO_HASH, XLINK_HASH, convert_bytes, is_vertical, parser, schema_from_files
 from lxml import etree
+from PIL import Image
 
 
 def sha256_hex(path):
@@ -55,10 +56,21 @@ def render_pdf(args):
                     "width": pil_image.size[0],
                     "height": pil_image.size[1],
                     "renderScale": scale,
+                    "rotation": page.get_rotation(),
                 })
             finally:
                 page.close()
     emit_json({"pages": items})
+
+
+def render_image(args):
+    # 評価入力と同じ格納ピクセル順でデコードし、ブラウザによるEXIF向き補正を防ぐ。
+    with Image.open(args.image, formats=["PNG", "JPEG", "WEBP"]) as opened:
+        image = opened.convert("RGB")
+        image.info.clear()
+        image.save(args.out, format="PNG")
+        emit_json({"pages": [{"page": 1, "width": image.width, "height": image.height,
+                             "rotation": 0, "renderScale": 1}]})
 
 
 def models(args):
@@ -120,6 +132,11 @@ def main():
     p_render.add_argument("--pages", required=True, type=int, nargs="+")
     p_render.add_argument("--out-dir", required=True, type=Path)
     p_render.set_defaults(handler=render_pdf)
+
+    p_image = sub.add_parser("render-image")
+    p_image.add_argument("--image", required=True, type=Path)
+    p_image.add_argument("--out", required=True, type=Path)
+    p_image.set_defaults(handler=render_image)
 
     p_models = sub.add_parser("models")
     p_models.set_defaults(handler=models)

@@ -51,12 +51,7 @@ try {
 
   // 原典画像の切替と表示
   await page.getByRole('button', { name: '原典画像', exact: true }).click()
-  const img = page.locator('img.original-image')
-  await img.waitFor({ state: 'visible' })
-  await page.waitForFunction(() => {
-    const el = document.querySelector('img.original-image')
-    return el instanceof HTMLImageElement && el.complete && el.naturalWidth > 0
-  }, undefined, { timeout: 60_000 })
+  await page.locator('.viewer-frame[data-state="ready"] canvas').waitFor({ state: 'visible', timeout: 60_000 })
   pass('左ペインの「原典画像」でサーバー描画された原典PNGが表示される')
 
   // 比較表示
@@ -110,8 +105,9 @@ try {
   await page.locator('#artifacts-heading').waitFor({ state: 'visible' })
   const mobileOverflowBefore = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)
   assert.equal(mobileOverflowBefore, false, 'スマートフォン幅で横スクロールが出ていないこと')
+  await page.getByRole('button', { name: '原典・OCR', exact: true }).click()
   await page.getByRole('button', { name: '原典画像', exact: true }).click()
-  await page.locator('img.original-image').waitFor({ state: 'visible' })
+  await page.locator('.viewer-frame[data-state="ready"] canvas').waitFor({ state: 'visible' })
   await page.screenshot({ path: '.data/feature5-mobile.png', fullPage: true })
   const mobileOverflowImage = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)
   assert.equal(mobileOverflowImage, false, '原典画像を出してもスマートフォンで横スクロールが出ていないこと')
