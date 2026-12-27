@@ -2,7 +2,16 @@
 
 ## 現在の再開地点
 
-当面は[Track A](../roadmap-development.md)のOCR品質評価を優先する。[OCR-QA-01](../ocr-qa-01.md)は[合成史料PoC](../ocr-qa-01-poc.md)で部分確認済み。独立した反復と製品接続の検証が残る。設計正本は[Outlineのロードマップ](https://outline-wiki.pitamai.com/doc/1ai20261227-yS95lsx0ft)、既存INTグループの証拠と残条件は[PoC進捗の照合](../poc-progress-reconciliation.md)。
+当面は[Track A](../roadmap-development.md)のOCR品質評価を優先する。[OCR-QA-10](../ocr-qa-10.md)の合成標本によるA/B比較は完了した。設計正本は[Outlineのロードマップ](https://outline-wiki.pitamai.com/doc/1ai20261227-yS95lsx0ft)、既存INTグループの証拠と残条件は[PoC進捗の照合](../poc-progress-reconciliation.md)。
+
+### OCR-QA-10完了後の引き継ぎ
+
+- Qwen・KimiのA/B各1回、計4回はHTTP 200・JSON契約合格。Provider報告額は計$0.1481492、隔離台帳17セント・予約残0。実史料の外部送信は0件。各条件1回の合成標本であり、改善の再現性や実史料の性能を示すものではない。結果とGit管理外の記録への参照は[OCR-QA-10](../ocr-qa-10.md)を参照する。
+- Kimiは高信頼スクリーニング候補、Qwenは低コスト一次スクリーニング候補という暫定位置付けを維持する。モデルの正式採用や[AI-D8](https://outline-wiki.pitamai.com/doc/ai-d8-fnNfrcgOdC)の自動ルーティング方針・設定の変更は行っていない。
+- 次の製品開発候補は、OCR評価結果を原典と並べて確認し、人間による校訂・採否へつなぐこと。既存の校訂UI・版管理を確認し、未実装の評価接続や未検証の条件を区別する。
+- 未検証: 他フォント、別の合成史料、許諾済み実史料での評価方法、IVSコードポイント保持の機械的検査、人間による独立校合、AIの根拠説明と画像内容の一致。画像上の字形判定と、不可視コードポイントの保持検査は別に扱う。
+
+以下のQA-07の記載は当時の引き継ぎ記録であり、作業ツリーや製品接続の現況を示すものではない。QA-08以降の隔離実験での実Provider通信と、製品Workerでの実Provider連携は区別する。
 
 > **2026-12-28 OCR-QA-07 製品統合の引き継ぎ（未コミット作業）**: `feat/ocr-ui` の作業ツリーに、原典・`ocr_raw`/`ocr_alto` からのサーバー側評価入力生成（`lib/ocr_evaluate_input.py`・`src/evaluation/input.ts`）、`ocr:evaluate` Task・`siso.register_ocr_evaluation_job`・専用評価HTTP API（`/api/evaluations/...` と `POST /api/sources/:id/evaluation-runs`）を実装済み。専用DB・`siso_app` 制限ロール・実Nitro/WorkerのE2E・単体テスト計6件、QA-06/AI PoC 15件、OCR Python 11件＋スモーク等が通過している。再開時は既存の変更を消さないこと（`git status` で差分を確認）。残課題と実測の再現手順は [OCR-QA-07 追記](../ocr-qa-07.md#2026-12-28-追記製品コードへの統合) を参照。要点は次のとおり:
 > - 実Provider通信・実課金は未実装（モックのみ）。`worker/index.ts` の既定モックは `SISO_EVALUATION_MOCK_ENABLED=true` のときだけ許可する。AI-Hの実許諾台帳・権利版管理とAI-Iの料金根拠・実Usage照合・予約滞留の運用回収が残る。
@@ -10,7 +19,7 @@
 > - `decisions.yml` とDBマイグレーションは変更していない。`ocr_evaluation` / `ocr_evaluation_review` を既存 `artifacts.kind` に置く現行表現の正式承認と、Wiki正本（Outline）での評価契約の追記要否は利用者に確認すること。
 
 1. 再開時にHEAD・作業ツリー・Wikiの最新版・`pnpm context:status`を確認する。登録済みPoCを実施する場合は対象IDのManifestを用意する。OCR-QA-01は設計タスクの識別子なので、既存PoCとして登録済みの扱いはしない。
-2. 初回評価PoCは現行OCR成果、合成標本、隔離環境で着手範囲を組み立てる。許可が必要な実史料・外部送信・課金を切り分け、事前に判定条件を確認する。実測は対象ID・環境・入力版・証拠・未確認事項を対応付ける。
+2. 次の検証は既存のQA-01〜10の成果と未検証事項を確認して範囲を決める。許可が必要な実史料・外部送信・課金を切り分け、事前に判定条件を確認する。実測は対象ID・環境・入力版・証拠・未確認事項を対応付ける。
 3. Track Bの作業は具体的な回帰・安全上の課題・Track Aの依存に応じて再開する。[組版・校訂UIの引き継ぎ](handoff-typesetting-ocr-editor.md)は該当領域の既存記録として参照し、当時のブランチ・未コミット状態・検証範囲は現行HEADで確かめる。
 
 ## 以前の引き継ぎ記録
