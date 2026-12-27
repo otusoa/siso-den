@@ -1,4 +1,16 @@
 tasks:
+  - id: INT-T01
+    title: Workspace・型共有・起動と本番Docker
+    requiredDocuments:
+      - { id: POC-GUIDE, reason: T01の統合PoC実行要件。 }
+      - { id: FW, reason: Framework移行条件と基盤構成。 }
+    conditionalDocuments: []
+  - id: INT-T05
+    title: 原典ファイル・DB不整合検出と復元
+    requiredDocuments:
+      - { id: POC-GUIDE, reason: T05の統合PoC実行要件。 }
+      - { id: DB, reason: データ永続化と復旧の研究。 }
+    conditionalDocuments: []
   - id: INT-T04
     title: Worker再試行・停止復旧・重複確定防止
     requiredDocuments:

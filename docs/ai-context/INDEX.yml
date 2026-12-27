@@ -21,3 +21,160 @@ documents:
     title: DB-H：永続ジョブキュー
     url: https://outline-wiki.pitamai.com/doc/db-h-nL4xrD7az5
     dependsOn: []
+    status: active
+    kind: research
+    relations:
+      validates: [INT-T04]
+  - id: RESEARCH
+    title: 再設計・第1期技術研究（2026年12月26日）
+    url: https://outline-wiki.pitamai.com/doc/zai-she-ji-di-1-qi-ji-shu-yan-jiu-2026-nian-12-yue-26-ri-1Zk16DnY8Q
+    dependsOn: []
+    status: active
+    kind: parent
+    relations: { references: [AI-GUIDE, ABSTRACT] }
+  - id: DOC-GRAPH
+    title: 文書関係図・領域別参照索引
+    url: https://outline-wiki.pitamai.com/doc/wen-shu-guan-xi-tu-ling-yu-bie-can-zhao-suo-yin-wk5eAZp9p4
+    dependsOn: [RESEARCH]
+    status: active
+    kind: index
+    relations: { references: [INT, AUTH, DB, FW, OCR, VIEW, AI-D, AI-F, AI-G, AI-H, AI-I, LOG, OBS] }
+  - id: INT-A
+    title: INT統合研究：アプリケーションアーキテクチャ
+    url: https://outline-wiki.pitamai.com/doc/int-tong-he-ji-shu-yan-jiu-int-af-cU7Drj9G8j
+    dependsOn: [INT]
+    status: active
+    kind: decision-topic
+    relations: { integrates: [FW], constrains: [INT-T01] }
+  - id: INT-B
+    title: INT統合研究：データと正本
+    url: https://outline-wiki.pitamai.com/doc/int-tong-he-ji-shu-yan-jiu-int-af-cU7Drj9G8j
+    dependsOn: [INT]
+    status: active
+    kind: decision-topic
+    relations: { integrates: [DB], constrains: [INT-T05] }
+  - id: INT-C
+    title: INT統合研究：処理パイプライン
+    url: https://outline-wiki.pitamai.com/doc/int-tong-he-ji-shu-yan-jiu-int-af-cU7Drj9G8j
+    dependsOn: [INT, DB-H]
+    status: active
+    kind: decision-topic
+    relations: { integrates: [DB-H, AI-G, AI-H, AI-I], validates: [INT-T04], supersedes: [INT-C-OLD] }
+  - id: INT-C-OLD
+    title: INT-Cの初回・追加研究の旧F案
+    url: https://outline-wiki.pitamai.com/doc/int-tong-he-ji-shu-yan-jiu-int-af-cU7Drj9G8j
+    dependsOn: []
+    status: superseded
+    kind: decision-topic
+  - id: INT-D
+    title: INT統合研究：セキュリティ境界
+    url: https://outline-wiki.pitamai.com/doc/int-tong-he-ji-shu-yan-jiu-int-af-cU7Drj9G8j
+    dependsOn: [INT]
+    status: active
+    kind: decision-topic
+    relations: { integrates: [AUTH, AI-H, OBS] }
+  - id: INT-E
+    title: INT統合研究：API・型・モジュール契約
+    url: https://outline-wiki.pitamai.com/doc/int-tong-he-ji-shu-yan-jiu-int-af-cU7Drj9G8j
+    dependsOn: [INT]
+    status: active
+    kind: decision-topic
+    relations: { integrates: [FW, AUTH, DB] }
+  - id: INT-F
+    title: INT統合研究：統合PoC・実装計画
+    url: https://outline-wiki.pitamai.com/doc/int-tong-he-ji-shu-yan-jiu-int-af-cU7Drj9G8j
+    dependsOn: [INT, POC-GUIDE]
+    status: active
+    kind: decision-topic
+    relations: { validates: [INT-T04] }
+  - id: AUTH
+    title: 認証・認可独立技術研究（AUTH-A〜H）
+    url: https://outline-wiki.pitamai.com/doc/ren-zheng-ren-ke-du-li-ji-shu-yan-jiu-auth-aauth-h-P7AyV4sZD5
+    dependsOn: [RESEARCH]
+    status: active
+    kind: research
+    relations: { constrains: [INT-D, INT-E] }
+  - id: DB
+    title: DB独立技術研究（DB-A〜DB-N）
+    url: https://outline-wiki.pitamai.com/doc/db-du-li-ji-shu-yan-jiu-db-adb-n-Kh7tT3RQFB
+    dependsOn: [RESEARCH]
+    status: active
+    kind: research
+    relations: { integrates: [INT-B, INT-C] }
+  - id: FW
+    title: フレームワーク再選定研究（FW-A〜FW-F）
+    url: https://outline-wiki.pitamai.com/doc/fw-afw-f-kOkfVqNfvS
+    dependsOn: [RESEARCH]
+    status: active
+    kind: research
+    relations: { integrates: [INT-A, INT-E] }
+  - id: OCR
+    title: OCR独立技術研究（OCR-A〜OCR-H）
+    url: https://outline-wiki.pitamai.com/doc/ocr-du-li-ji-shu-yan-jiu-ocr-aocr-h-cjN749Y0Be
+    dependsOn: [RESEARCH]
+    status: active
+    kind: research
+    relations: { integrates: [INT-B, INT-C] }
+  - id: VIEW
+    title: 史料閲覧基盤独立技術研究（VIEW-A〜H）
+    url: https://outline-wiki.pitamai.com/doc/shi-liao-yue-lan-ji-pan-du-li-ji-shu-yan-jiu-view-ah-2L3p9bqEE8
+    dependsOn: [RESEARCH]
+    status: active
+    kind: research
+    relations: { integrates: [INT-B, INT-E] }
+  - id: AI-D
+    title: AIモデル独立技術研究（AI-D1〜D8）
+    url: https://outline-wiki.pitamai.com/doc/ai-d-du-li-ji-shu-yan-jiu-ai-d1d8-bwP97sfvxm
+    dependsOn: [RESEARCH]
+    status: active
+    kind: research
+    relations: { integrates: [INT-C] }
+  - id: AI-F
+    title: AI-F｜意味検索・セマンティック検索独立技術研究
+    url: https://outline-wiki.pitamai.com/doc/ai-fai-f1f5-b6wqVobApX
+    dependsOn: [RESEARCH, DB]
+    status: active
+    kind: research
+    relations: { integrates: [INT-B] }
+  - id: AI-G
+    title: AI-G｜研究来歴
+    url: https://outline-wiki.pitamai.com/doc/ai-gai-xcUV42g8U9
+    dependsOn: [RESEARCH, DB]
+    status: active
+    kind: research
+    relations: { integrates: [INT-B, INT-C] }
+  - id: AI-H
+    title: AI-H｜外部送信・プライバシー（論点27）
+    url: https://outline-wiki.pitamai.com/doc/ai-h27-Hj6ITzoSDG
+    dependsOn: [RESEARCH, AUTH]
+    status: active
+    kind: research
+    relations: { integrates: [INT-C, INT-D] }
+  - id: AI-I
+    title: AI-I｜費用管理・最適化独立技術研究
+    url: https://outline-wiki.pitamai.com/doc/ai-i-fei-yong-guan-li-zui-shi-hua-du-li-ji-shu-yan-jiu-ai-i1i8-IDxYwiQhnX
+    dependsOn: [RESEARCH, DB]
+    status: active
+    kind: research
+    relations: { integrates: [INT-C] }
+  - id: LOG
+    title: LOG｜ログ・可観測性基盤
+    url: https://outline-wiki.pitamai.com/doc/log-eyuhvxqHEv
+    dependsOn: [RESEARCH]
+    status: active
+    kind: research
+    relations: { constrains: [OBS] }
+  - id: OBS
+    title: OBS｜Observability独立技術研究
+    url: https://outline-wiki.pitamai.com/doc/obsobservability-du-li-ji-shu-yan-jiu-obs-ac-NWVkC4ECQn
+    dependsOn: [RESEARCH, LOG]
+    status: active
+    kind: research
+    relations: { integrates: [INT-D, INT-F] }
+  - id: AI-A
+    title: AI-A｜責務・実行基盤論点
+    url: https://outline-wiki.pitamai.com/doc/ai-ze-wu-shi-xing-ji-pan-lun-dian-2021ai-a-CMvf9u0Tq1
+    dependsOn: [RESEARCH]
+    status: active
+    kind: research
+    relations: { references: [AI-D, AI-G, AI-H, AI-I] }

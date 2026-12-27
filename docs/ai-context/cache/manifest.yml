@@ -1,4 +1,4 @@
-policy: 手動確認メタデータのみ。Wiki同期、本文キャッシュ、要約生成は行わない。
+policy: 索引作成時の手動確認記録。実行時の原典と確認日時は .data/ai-context に保存する。
 checkedAt: 2026-12-27
 documents:
   - id: AI-GUIDE

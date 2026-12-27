@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { loadContext, resolveTask, validateContext } from './context-resolver.ts'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { cacheStatus, readJson, syncDocument, writeJson } from './context-cache.ts'
+import { createManifest, loadContext, main, resolveTask, validateContext } from './context-resolver.ts'
 
 test('YAMLデータと依存関係が検証できる', () => {
   const context = loadContext()
-  assert.equal(context.index.documents.length, 5)
+  assert.equal(context.index.documents.length, 27)
 })
 
 test('重複した文書IDを拒否する', () => {
@@ -31,9 +35,69 @@ test('依存関係の循環を拒否する', () => {
 test('INT-T04は必須と条件付き文書を理由付きで解決する', () => {
   const result = resolveTask(loadContext(), 'INT-T04')
   assert.deepEqual(result.documents.filter((document) => document.requirement === '必須').map((document) => document.id), [
-    'POC-GUIDE', 'DB-H', 'INT',
+    'POC-GUIDE', 'INT', 'DB-H',
   ])
   assert.deepEqual(result.documents.filter((document) => document.requirement === '条件付き').map((document) => document.id), ['ABSTRACT'])
   assert.ok(result.documents.every((document) => document.reasons.length > 0))
   assert.ok(result.decisions.some((decision) => decision.id === 'INT-C' && decision.status === 'final'))
+})
+
+test('推移依存と深度上限', () => {
+  const data = loadContext()
+  data.tasks.tasks.find(task => task.id === 'INT-T04')!.requiredDocuments = [{ id: 'POC-GUIDE', reason: '検証' }]
+  data.index.documents.find(doc => doc.id === 'POC-GUIDE')!.dependsOn = ['INT']
+  assert.ok(!resolveTask(data, 'INT-T04', 1).documents.some(doc => doc.id === 'DB-H'))
+  assert.ok(resolveTask(data, 'INT-T04', 2).documents.some(doc => doc.id === 'DB-H'))
+})
+
+test('旧決定の除外と検証状態の独立', () => {
+  const result = resolveTask(loadContext(), 'INT-T04')
+  assert.ok(!result.decisions.some(decision => decision.id === 'INT-C-INITIAL-F'))
+  assert.equal(result.decisions.find(decision => decision.id === 'INT-C')?.verificationStatus, 'not_started')
+})
+
+test('不正な関係種別を拒否', () => {
+  const data = loadContext()
+  Object.assign(data.index.documents[0].relations, { invalid: ['INT'] })
+  assert.throws(() => validateContext(data), /invalid/)
+})
+
+test('T04のManifest、キャッシュ更新と引き継ぎ', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'siso-context-'))
+  try {
+    await main(['prepare', 'INT-T04'], root)
+    const manifest = createManifest(loadContext(), 'INT-T04', root)
+    assert.equal(manifest.documents.filter(doc => doc.sync).length, 3)
+    const url = manifest.documents[0].url
+    let revision = 1
+    const mock: typeof fetch = async (_, init) => {
+      assert.equal(init?.method, 'POST')
+      return Response.json({ data: { revision, text: '原典 ' + revision } })
+    }
+    assert.equal(await syncDocument(root, url, 'fixture', mock), 'updated')
+    assert.equal(await syncDocument(root, url, 'fixture', mock), 'unchanged')
+    revision++
+    assert.equal(await syncDocument(root, url, 'fixture', mock), 'updated')
+    await assert.rejects(syncDocument(root, url, 'fixture', async () => new Response(null, { status: 503 })), /503/)
+    const cached = cacheStatus(root, url)
+    assert.equal(cached.state, 'cached_unconfirmed')
+    assert.equal(cached.revision, 2)
+    writeFileSync(cached.path, JSON.stringify({ ...cached, text: '改変' }))
+    assert.equal(cacheStatus(root, url).state, 'invalid')
+    let fetches = 0
+    await main(['sync'], root, 'fixture', async (input, init) => {
+      fetches++
+      return mock(input, init)
+    })
+    assert.equal(fetches, 3)
+    assert.equal(cacheStatus(root, url).revision, 2)
+    const input = join(root, 'input.json')
+    writeJson(input, { summary: '途中', next: ['再開'], verification: [], consultedDocuments: ['INT'], consultedDecisions: ['INT-C'] })
+    await main(['save', input], root)
+    assert.deepEqual((readJson(join(root, 'INT-T04.progress.json')) as { next: string[] }).next, ['再開'])
+    await main(['status'], root)
+    await assert.rejects(main(['sync'], root, ''), /未設定/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })

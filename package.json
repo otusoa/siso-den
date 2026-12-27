@@ -18,6 +18,10 @@
     "ocr": "node --env-file-if-exists=.env lib/ocr.mjs",
     "context:validate": "node --experimental-strip-types scripts/context-resolver.ts validate",
     "context:task": "node --experimental-strip-types scripts/context-resolver.ts task",
+    "context:prepare": "node --experimental-strip-types scripts/context-resolver.ts prepare",
+    "context:sync": "node --env-file-if-exists=.env --experimental-strip-types scripts/context-resolver.ts sync",
+    "context:status": "node --experimental-strip-types scripts/context-resolver.ts status",
+    "context:save": "node --experimental-strip-types scripts/context-resolver.ts save",
     "context:test": "node --experimental-strip-types --test scripts/context-resolver.test.ts"
   },
   "devDependencies": {
