@@ -5,7 +5,24 @@ import unittest
 from lxml import etree
 
 from ocr_alto import convert_bytes, schema_from_files
-from ocr_qa_poc import inspect_alto, validate_decision
+from ocr_qa_poc import QA04_SAMPLES, inspect_alto, validate_decision
+
+
+class ExpandedFixtureTest(unittest.TestCase):
+    def test_note_contamination_and_normal_controls(self):
+        samples = [sample for page in QA04_SAMPLES for sample in page]
+        injected = [(original, observed, notes) for original, observed, status, _, notes in samples
+                    if status == "annotation"]
+        controls = [(original, observed) for original, observed, status, _, notes in samples
+                    if status == "clear" and notes]
+        self.assertEqual(len(injected), 4)
+        self.assertEqual(len(controls), 4)
+        for original, observed, notes in injected:
+            suffix = "".join(notes)
+            self.assertIn(suffix, observed)
+            self.assertEqual(observed.replace(suffix, "", 1), original)
+        for original, observed in controls:
+            self.assertEqual(observed, original)
 
 
 class ResponseTest(unittest.TestCase):

@@ -45,6 +45,25 @@ SAMPLES = (
         ("水面に星が映る", "水面に星が映映る", "duplicate"),
     ),
 )
+QA04_SAMPLES = (
+    (
+        ("潮の香りがする", "潮しおの香りがする", "annotation", 0, ("しお",)),
+        ("森の奥に泉がある", "森の奥に泉がある", "clear", 4, ("いずみ",)),
+        ("木戸を閉じる", "木戸付記木製を閉じる", "annotation", 1, ("付記", "木製")),
+        ("白壁の蔵が見える", "白壁の蔵が見える", "clear", 2, ("旧蔵", "北側")),
+        ("紙袋を机に置く", "紙を机に置く", "missing", 0, ("かみ",)),
+        ("雲が峰を越える", "雲が峰を越える", "clear", 0, ()),
+    ),
+    (
+        ("砂浜に足跡が残る", "砂浜に足跡が残る（北岸）", "annotation", 0, ("（北岸）",)),
+        ("霧が谷を包む", "霧が谷を包む", "clear", 0, ("（明け方）",)),
+        ("柿の実を籠に入れる", "柿かきの実を籠に入れる", "annotation", 0, ("かき",)),
+        ("鶴が川辺に降りる", "鶴が川辺に降りる", "clear", 0, ("つる",)),
+        ("日暮れに灯がともる", "日暮れに灯灯がともる", "duplicate", 0, ("覚書",)),
+        ("薄い紙に文字を書く", "薄い紙に文字を書く", "clear", 0, ()),
+    ),
+)
+DATASETS = {"qa-01": SAMPLES, "qa-04": QA04_SAMPLES}
 SIZE = (880, 590)
 NS = {"a": ALTO}
 
@@ -86,6 +105,18 @@ def inspect_alto(xml, page, dimensions, schema):
     return [(ref, lines[ref]) for ref in refs]
 
 
+def draw_margin_notes(draw, font, vertical, box, anchor, notes):
+    x, y, width, _ = box
+    bounds = []
+    for column, text in enumerate(notes):
+        for offset, content in enumerate(text if vertical else (text,)):
+            position = ((x + width + 7 + 18 * (len(notes) - 1 - column), y + 42 * anchor + 18 * offset)
+                        if vertical else (x + width + 10, y + 10))
+            draw.text(position, content, fill="black", font=font)
+            bounds.append(draw.textbbox(position, content, font=font))
+    return bounds
+
+
 def make_page(directory, page, samples, font_path, schema):
     vertical = page == 1
     font = ImageFont.truetype(str(font_path), 34)
@@ -93,11 +124,12 @@ def make_page(directory, page, samples, font_path, schema):
     image = Image.new("RGB", SIZE, "white")
     draw = ImageDraw.Draw(image)
     variants = {}
+    note_bounds = []
     for variant in ("comparison", "evaluation"):
         root = etree.Element("OCRDATASET")
         source = etree.SubElement(root, "PAGE", WIDTH=str(SIZE[0]), HEIGHT=str(SIZE[1]))
         groups = [etree.SubElement(source, "BLOCK") for _ in range(2 if vertical else 1)]
-        for index, (original, observed, _) in enumerate(samples):
+        for index, (original, observed, _, *annotation) in enumerate(samples):
             group = index // 3 if vertical else 0
             x = (755 - group * 390 - (index % 3) * 100) if vertical else 90
             y = 108 if vertical else 65 + index * 81
@@ -108,11 +140,13 @@ def make_page(directory, page, samples, font_path, schema):
                         draw.text((x, y + 42 * char_index), char, fill="black", font=font)
                 else:
                     draw.text((x, y), original, fill="black", font=font)
-                if vertical and index in (0, 2):
+                if annotation:
+                    note_bounds.extend(draw_margin_notes(draw, small, vertical, box, *annotation))
+                elif vertical and index in (0, 2):
                     ruby, start = ("はる", 3) if index == 0 else ("あさ", 0)
                     for offset, char in enumerate(ruby):
                         draw.text((x + 43, y + start * 42 + offset * 18), char, fill="black", font=small)
-                if vertical and index == 4:
+                if not annotation and vertical and index == 4:
                     for column, annotation in enumerate(("付記", "石造")):
                         for offset, char in enumerate(annotation):
                             draw.text((x + 65 - 18 * column, y + 115 + offset * 18), char, fill="black", font=small)
@@ -125,6 +159,13 @@ def make_page(directory, page, samples, font_path, schema):
         write_new(directory / f"{prefix}.raw.xml", raw)
         write_new(directory / f"{prefix}.alto.xml", alto)
         variants[variant] = lines
+    for left, top, right, bottom in note_bounds:
+        if left < 0 or top < 0 or right > SIZE[0] or bottom > SIZE[1]:
+            raise ValueError("合成注記がページ外にあります")
+        for _, line in variants["evaluation"]:
+            x, y, w, h = line["box"]
+            if left < x + w and right > x and top < y + h and bottom > y:
+                raise ValueError("合成注記が本文の評価対象領域と重なっています")
     image.save(directory / f"page-{page}.png")
     preview = image.copy()
     overlay = ImageDraw.Draw(preview)
@@ -141,20 +182,32 @@ def make_page(directory, page, samples, font_path, schema):
         if line["ocr"] != base["ocr"]:
             differences.append({"id": region_id, "comparison": base["ocr"], "evaluation": line["ocr"]})
     preview.save(directory / f"review-{page}.png")
-    return regions, differences
+    return regions, differences, len(note_bounds)
 
 
 def prepare(args):
     schema = schema_from_files(args.xsd / "alto-4-4.xsd", args.xsd / "xlink.xsd")
     args.directory.mkdir(parents=True, exist_ok=False)
-    regions, differences = [], []
-    for page, samples in enumerate(SAMPLES, 1):
-        rows, diff = make_page(args.directory, page, samples, args.font, schema)
+    regions, differences, note_counts = [], [], []
+    for page, samples in enumerate(DATASETS[args.dataset], 1):
+        rows, diff, notes = make_page(args.directory, page, samples, args.font, schema)
         regions.extend(rows)
         differences.extend(diff)
-    write_json(args.directory / "structure.json", {"xsd": "ALTO 4.4", "validatedPages": 4, "controlledDifferences": differences})
-    write_json(args.directory / "request.json", {"promptVersion": PROMPT_VERSION, "prompt": PROMPT,
-                                                "coordinateBasis": "original_page_pixels", "regions": regions})
+        note_counts.append(notes)
+    structure = {"xsd": "ALTO 4.4", "validatedPages": 4, "controlledDifferences": differences}
+    request = {"promptVersion": PROMPT_VERSION, "prompt": PROMPT,
+               "coordinateBasis": "original_page_pixels", "regions": regions}
+    if args.dataset != "qa-01":
+        request["dataset"] = args.dataset
+        structure["validatedOutsideNoteBoxesPerPage"] = note_counts
+        expected = {f"P{page}-{index}": sample[2] for page, rows in enumerate(DATASETS[args.dataset], 1)
+                    for index, sample in enumerate(rows, 1)}
+        differences_by_region = {row["id"] for row in differences}
+        if differences_by_region != {key for key, status in expected.items() if status != "clear"}:
+            raise ValueError("合成OCRの差分と注入した疑義の定義が一致しません")
+        structure["expectedStatuses"] = expected
+    write_json(args.directory / "structure.json", structure)
+    write_json(args.directory / "request.json", request)
     manifest = {path.name: digest(path.read_bytes()) for path in sorted(args.directory.iterdir())}
     write_json(args.directory / "manifest.json", manifest)
 
@@ -214,7 +267,9 @@ def score(args):
             raise ValueError(f"評価入力が変更されています: {name}")
     request = json.loads((args.directory / "request.json").read_bytes())
     regions = {row["id"]: row for row in request["regions"]}
-    expected = {f"P{page}-{i}": sample[2] for page, rows in enumerate(SAMPLES, 1) for i, sample in enumerate(rows, 1)}
+    dataset = request.get("dataset", "qa-01")
+    expected = {f"P{page}-{i}": sample[2] for page, rows in enumerate(DATASETS[dataset], 1)
+                for i, sample in enumerate(rows, 1)}
     previous = None
     for response_path in args.responses:
         response_bytes = response_path.read_bytes()
@@ -260,6 +315,7 @@ def main():
     setup.add_argument("directory", type=Path)
     setup.add_argument("--font", required=True, type=Path)
     setup.add_argument("--xsd", type=Path, default=Path(".data/xsd"))
+    setup.add_argument("--dataset", choices=DATASETS, default="qa-01")
     setup.set_defaults(handler=prepare)
     compare = commands.add_parser("compare-engine")
     compare.add_argument("directory", type=Path)
