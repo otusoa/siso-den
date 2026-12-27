@@ -16,6 +16,17 @@
 | INT-T08 | モック Provider で一時障害時の承認済み代替への切替、未承認候補の不使用、送信直前の送信条件再評価、予算の原子予約と再判定（並行 Run で一件のみ予約、予約不能時は外部送信なしの保留）、試行別の来歴保存（Provider・結果・使用量・費用）を確認。実API不使用 | **部分確認** 対応は AI-D-P16〜20、AI-H 送信直前再評価、AI-I-P05・I-16〜18 の一部。**未実施** 実API・Batch・状態不明の照合、品質検証による再判定、料金版管理、実Provider接続（AI-D-P01・02）。正式採用は保留。 |
 | INT-T09 | モックで入力版の固定（Run 開始時に確定）、成果の入力版別通番追記と再生成時の旧成果非上書き、外部結果不明時の照合優先（代替候補へも再送しない・予約は費用不明として保持、照合成功で再送なしの確定・lost は失敗扱いで代替へ）、DB確定失敗後の再開時の再送信・再精算なしを確認。実API不使用 | **部分確認** 対応は AI-G の具体版・Run/Artifact 分離・元成果物非上書き、AI-I の状態不明照合・再投入抑制、INT-C の二重投入抑制の一部。**未実施** 実APIでの結果不明、人間編集・確認・採用の版別事象（AI-G7）、PROV 等の外部形式。正式採用は保留。 |
 
+### QUEUE-09 OCR子プロセスの停止・出力制限
+
+- Linuxコンテナ内でNode.js 24.24.0とPython 3.11.2を使用。シェルを介さず、OCRの親子を模したPythonプロセスを独立したプロセスグループで実行した。試験値は標準出力と標準エラーの合計上限3072バイト、実行期限2500ms、SIGTERM後の猶予150ms。
+- UTF-8の正常出力、出力上限超過での終了、起動前の取消、実行中の取消、タイムアウトの5件が通過。後者2件ではSIGTERMを無視する子孫にSIGKILLを送り、親と子孫のPIDが消滅するまで照合した。起動から消滅確認までは取消ケース243ms、タイムアウトケース2658ms。出力上限超過時の部分出力は結果として返さなかった。
+- 検証範囲は合成Pythonプロセスの同一グループ内。製品Workerからの接続、実NDLOCR-Lite・MeCabでの停止、Windowsの停止実装、成果確定・復旧との統合は未検証。
+
+  ```powershell
+  $mount = "type=bind,source=$((Get-Location).Path)/apps/server/poc/jobs,target=/poc,readonly"
+  docker run --rm --init --mount $mount --workdir /poc node:24-bookworm-slim sh -ceu 'apt-get update -qq; apt-get install -y -qq --no-install-recommends python3 >/dev/null; node --test ocr-subprocess.test.ts'
+  ```
+
 ### INT-T07 実史料の予備検証
 
 - 利用許可を得た `sources/佐野 - 1930 - 神理教々祖御日誌 2.pdf` のPDF上の16ページ目を使用した。入力のSHA-256は `0e9da5249a60fe5cbd47f3685e3b4b41c207b4306daeda602c500c642836da06`。
