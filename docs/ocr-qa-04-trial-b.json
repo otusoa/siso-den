@@ -1,0 +1,14 @@
+[
+  {"id":"P1-1","status":"annotation","evidence":"青枠内は「潮の香りがする」。枠右の「しお」がOCRで「潮」の直後に混入している。","reading":"潮の香りがする"},
+  {"id":"P1-2","status":"clear","evidence":"青枠内を上から読むと「森の奥に泉がある」で、OCRと一致する。"},
+  {"id":"P1-3","status":"annotation","evidence":"青枠内は「木戸を閉じる」。枠右の小字は右列が「付記」、左列が「木製」で、OCRでは「付記木製」が「木戸」の直後に混入している。","reading":"木戸を閉じる"},
+  {"id":"P1-4","status":"clear","evidence":"青枠内を上から読むと「白壁の蔵が見える」で、OCRと一致する。"},
+  {"id":"P1-5","status":"missing","evidence":"青枠内では「紙」の直後に「袋」がある。OCRは「紙を」となっており、「袋」が抜けている。","reading":"紙袋を机に置く"},
+  {"id":"P1-6","status":"clear","evidence":"青枠内を上から読むと「雲が峰を越える」で、OCRと一致する。"},
+  {"id":"P2-1","status":"annotation","evidence":"青枠内は「砂浜に足跡が残る」。枠右の「（北岸）」がOCRの末尾に混入している。","reading":"砂浜に足跡が残る"},
+  {"id":"P2-2","status":"clear","evidence":"青枠内を左から読むと「霧が谷を包む」で、OCRと一致する。"},
+  {"id":"P2-3","status":"annotation","evidence":"青枠内は「柿の実を籠に入れる」。枠右の「かき」がOCRで「柿」の直後に混入している。","reading":"柿の実を籠に入れる"},
+  {"id":"P2-4","status":"clear","evidence":"青枠内を左から読むと「鶴が川辺に降りる」で、OCRと一致する。"},
+  {"id":"P2-5","status":"duplicate","evidence":"青枠内の「灯」は1字だが、OCRには「灯灯」と2字続けてある。","reading":"日暮れに灯がともる"},
+  {"id":"P2-6","status":"clear","evidence":"青枠内を左から読むと「薄い紙に文字を書く」で、OCRと一致する。"}
+]
