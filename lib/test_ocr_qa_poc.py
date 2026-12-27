@@ -6,6 +6,18 @@ from lxml import etree
 
 from ocr_alto import convert_bytes, schema_from_files
 from ocr_qa_poc import QA04_SAMPLES, inspect_alto, validate_decision
+from ocr_qa_real_sample import overlap_area
+
+
+class CropGeometryTest(unittest.TestCase):
+    def test_neighbor_overlap_changes_with_margin_but_target_stays_fixed(self):
+        target = (20, 20, 12, 60)
+        aligned_neighbor = (32, 20, 14, 60)
+        crossing_neighbor = (30, 20, 14, 60)
+        padded = (16, 10, 24, 80)
+        self.assertEqual(overlap_area(target, aligned_neighbor), 0)
+        self.assertEqual(overlap_area(padded, aligned_neighbor), 480)
+        self.assertEqual(overlap_area(target, crossing_neighbor), 120)
 
 
 class ExpandedFixtureTest(unittest.TestCase):

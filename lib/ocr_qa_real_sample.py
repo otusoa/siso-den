@@ -15,15 +15,16 @@ from ocr_qa_poc import PROMPT, PROMPT_VERSION, digest, inspect_alto, validate_de
 from ocr_alto import convert_bytes, schema_from_files
 
 
-def load_artifacts(container, run_id, source_hash):
+def load_artifacts(container, run_id, source_hash, page):
     # UUIDは型検査済み、原典ハッシュはローカルファイルから計算した値だけを照合する。
     query = f"""
     select json_build_object('kind', a.kind, 'artifact', a.id, 'version', a.output_version,
-                             'page', a.body->'pages'->0)
+                             'page', page.value)
     from siso.artifacts a join siso.runs r on r.id=a.run_id
     join siso.original_files o on o.id=r.original_file_id
+    cross join lateral jsonb_array_elements(a.body->'pages') as page(value)
     where r.id='{run_id}' and r.status='succeeded' and o.sha256='{source_hash}'
-      and a.kind in ('ocr_raw', 'ocr_alto') and jsonb_array_length(a.body->'pages')=1
+      and a.kind in ('ocr_raw', 'ocr_alto') and page.value->>'page'='{page}'
     """
     result = subprocess.run(
         ["docker", "exec", "-e", "PGCLIENTENCODING=UTF8", "-e", "PGOPTIONS=-c default_transaction_read_only=on",
@@ -42,7 +43,13 @@ def load_artifacts(container, run_id, source_hash):
     return artifacts
 
 
-def record_response(directory, response_path, provenance, lines, selected, image):
+def overlap_area(first, second):
+    x, y, w, h = first
+    px, py, pw, ph = second
+    return max(0, min(x + w, px + pw) - max(x, px)) * max(0, min(y + h, py + ph) - max(y, py))
+
+
+def verify_crops(directory, provenance, lines, selected, image):
     request_path = directory / "request.json"
     request_bytes = request_path.read_bytes()
     source = json.loads((directory / "provenance.json").read_bytes())
@@ -50,10 +57,9 @@ def record_response(directory, response_path, provenance, lines, selected, image
         raise ValueError("評価対象の版、原典、OCR成果、リクエストが一致しません")
     request = json.loads(request_bytes)
     regions = {row["id"]: row for row in request["regions"]}
-    approval = json.loads((directory / "transfer-before.json").read_bytes())
-    if (approval["page"] != provenance["page"] or approval["requestSha256"] != digest(request_bytes)
-            or set(approval["allowedRegions"]) != set(selected) or set(regions) != set(selected)):
-        raise ValueError("承認済みの送信前記録と評価対象が一致しません")
+    if set(regions) != set(selected) or len(request["regions"]) != len(regions):
+        raise ValueError("評価領域が一致しません")
+    geometry = {}
     for key, region in regions.items():
         crop_path = directory / region["image"]
         if (region["page"] != provenance["page"] or region["box"] != lines[key]["box"]
@@ -69,6 +75,24 @@ def record_response(directory, response_path, provenance, lines, selected, image
             if preview.crop((lx + 1, ly + 1, lx + w - 1, ly + h - 1)).tobytes() != (
                     image.crop((x + 1, y + 1, x + w - 1, y + h - 1)).tobytes()):
                 raise ValueError(f"原典の画素との照合に失敗しました: {key}")
+            crop_box = (ox, oy, preview.width, preview.height)
+            geometry[key] = {
+                "crop": crop_box,
+                "neighborIntrusions": {
+                    other: {"cropOverlapPixels": area, "targetOverlapPixels": overlap_area(region["box"], line["box"])}
+                    for other, line in lines.items()
+                    if other != key and (area := overlap_area(crop_box, line["box"])) > 0
+                },
+            }
+    return source, request, regions, geometry
+
+
+def record_response(directory, response_path, provenance, lines, selected, image):
+    source, request, regions, _ = verify_crops(directory, provenance, lines, selected, image)
+    approval = json.loads((directory / "transfer-before.json").read_bytes())
+    if (approval["page"] != provenance["page"] or approval["requestSha256"] != source["requestSha256"]
+            or set(approval["allowedRegions"]) != set(selected)):
+        raise ValueError("承認済みの送信前記録と評価対象が一致しません")
     response_bytes = response_path.read_bytes()
     response = json.loads(response_bytes)
     if not isinstance(response, list):
@@ -99,12 +123,17 @@ def main():
     cli.add_argument("--output", type=Path)
     cli.add_argument("--lines", nargs="+")
     cli.add_argument("--response", type=Path)
+    cli.add_argument("--verify", action="store_true")
+    cli.add_argument("--padding-x", type=int, default=8)
+    cli.add_argument("--padding-y", type=int, default=8)
     cli.add_argument("--xsd", type=Path, default=Path(".data/xsd"))
     args = cli.parse_args()
-    if bool(args.output) != bool(args.lines) or args.page < 1 or (args.response and not args.output):
+    if bool(args.output) != bool(args.lines) or args.page < 1 or ((args.response or args.verify) and not args.output):
         cli.error("ページは1以上。切り抜きには --output と --lines の両方が必要です")
+    if min(args.padding_x, args.padding_y) < 0:
+        cli.error("余白は0以上を指定してください")
     source_hash = sha256_hex(args.pdf)
-    artifacts = load_artifacts(args.container, args.run, source_hash)
+    artifacts = load_artifacts(args.container, args.run, source_hash, args.page)
     raw, alto = (artifacts[kind]["page"] for kind in ("ocr_raw", "ocr_alto"))
     if raw["page"] != args.page or alto["page"] != args.page:
         raise ValueError("許可対象ページと既存成果のページが一致しません")
@@ -134,13 +163,17 @@ def main():
     if args.response:
         record_response(args.output, args.response, provenance, lines, args.lines, image)
         return
+    if args.verify:
+        _, _, _, geometry = verify_crops(args.output, provenance, lines, args.lines, image)
+        print(json.dumps(geometry))
+        return
     args.output.mkdir(parents=True, exist_ok=False)
     regions = []
     for line_id in args.lines:
         line = lines[line_id]
         x, y, w, h = line["box"]
-        origin = (max(0, x - 8), max(0, y - 8))
-        crop = (*origin, min(image.width, x + w + 8), min(image.height, y + h + 8))
+        origin = (max(0, x - args.padding_x), max(0, y - args.padding_y))
+        crop = (*origin, min(image.width, x + w + args.padding_x), min(image.height, y + h + args.padding_y))
         preview = image.crop(crop)
         local = (x - origin[0], y - origin[1])
         ImageDraw.Draw(preview).rectangle((*local, local[0] + w - 1, local[1] + h - 1), outline="blue")
