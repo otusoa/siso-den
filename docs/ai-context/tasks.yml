@@ -44,6 +44,13 @@ tasks:
       - { id: POC-GUIDE, reason: INT-T06の統合PoC参照文書。 }
       - { id: AUTH, reason: AUTH-A〜Hの認証・招待・認可条件。 }
     conditionalDocuments: []
+  - id: INT-T07
+    title: OCR品質・縦書き・座標
+    requiredDocuments:
+      - { id: POC-GUIDE, reason: INT-T07の実施条件と証拠要件。 }
+      - { id: OCR, reason: OCR品質・縦書き・座標の個別検証条件。 }
+      - { id: DB-H, reason: OCR子プロセスの停止・出力制限（QUEUE-09）。 }
+    conditionalDocuments: []
   - id: INT-T08
     title: AIパイプラインのフォールバック・来歴・予算再判定
     requiredDocuments:

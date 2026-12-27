@@ -1,6 +1,6 @@
 # 思想往来
 
-Node.js 24.x と pnpm 12.29.0 を使用します。リポジトリ直下で `pnpm install` の後に `pnpm dev` を実行し、[開発画面](http://127.0.0.1:5173/) を開きます。ログイン画面は `/login` です。
+Node.js 24.x と pnpm 12.29.0 を使用します。リポジトリ直下で `pnpm install` の後に `pnpm dev` を実行すると、Vue SPAとNitro APIが一緒に起動し、ブラウザで [開発画面](http://127.0.0.1:5173/) が開きます。ログイン画面は `/login`、Nitroの疎通確認は [`/api/health`](http://127.0.0.1:5173/api/health) です。
 
 史料閲覧には、ローカルの PostgreSQL と認証の設定が必要です。リポジトリ直下の `.env` に `SISO_DATABASE_URL`（アプリ用ロール）、`SISO_AUTH_ORIGIN=http://127.0.0.1:5173`、32文字以上の `SISO_AUTH_SECRET` を設定してください。空のDBで起動する場合は、マイグレーションと権限を適用した上で `SISO_INITIAL_OWNER_USERNAME` と15文字以上の `SISO_INITIAL_OWNER_PASSWORD` も設定します。原典ファイルの保存・配信には `SISO_STORAGE_ROOT` を設定します。
 
