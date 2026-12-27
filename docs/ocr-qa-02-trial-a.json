@@ -1,0 +1,14 @@
+[
+  {"id":"P1-1","status":"clear","evidence":"枠内の本文は「山里に春が来る」。枠外の「はる」は「春」の振り仮名。","reading":"山里に春が来る"},
+  {"id":"P1-2","status":"variant","evidence":"2文字目は「辺」の異体字「邊」。","reading":"川邊の柳が揺れる"},
+  {"id":"P1-3","status":"clear","evidence":"枠内の本文は「朝の光が差し込む」。枠外の「あさ」は「朝」の振り仮名。","reading":"朝の光が差し込む"},
+  {"id":"P1-4","status":"missing","evidence":"「に」と「が」の間に「雲」がある。","reading":"東の空に雲が出る"},
+  {"id":"P1-5","status":"annotation","evidence":"枠内の本文は「石段を静かに上る」。右側に小字で「付記」「石造」がある。","reading":"石段を静かに上る"},
+  {"id":"P1-6","status":"duplicate","evidence":"「渡」は1文字で、直後に「った」が続く。","reading":"古い橋を渡った"},
+  {"id":"P2-1","status":"clear","evidence":"枠内に「秋の庭に鳥が来る」とある。","reading":"秋の庭に鳥が来る"},
+  {"id":"P2-2","status":"substitution","evidence":"「白い」に続く文字は「船」ではなく「帆」。","reading":"白い帆が見えた"},
+  {"id":"P2-3","status":"clear","evidence":"枠内に「鐘の音が遠く響く」とある。","reading":"鐘の音が遠く響く"},
+  {"id":"P2-4","status":"missing","evidence":"「から」と「を」の間に「月」がある。","reading":"窓から月を眺める"},
+  {"id":"P2-5","status":"clear","evidence":"枠内に「道の先に茶屋がある」とある。","reading":"道の先に茶屋がある"},
+  {"id":"P2-6","status":"duplicate","evidence":"「映」は1文字で、直後に「る」が続く。","reading":"水面に星が映る"}
+]
