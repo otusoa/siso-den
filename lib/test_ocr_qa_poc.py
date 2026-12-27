@@ -6,10 +6,21 @@ from lxml import etree
 
 from ocr_alto import convert_bytes, schema_from_files
 from ocr_qa_poc import QA04_SAMPLES, inspect_alto, validate_decision
-from ocr_qa_real_sample import overlap_area
+from PIL import Image
+from ocr_qa_real_sample import display_crop, overlap_area
 
 
 class CropGeometryTest(unittest.TestCase):
+    def test_outer_markers_preserve_every_source_pixel(self):
+        source = Image.new("RGB", (30, 40), "black")
+        markers = display_crop(source, (100, 200), (105, 205, 10, 20), "markers")
+        outline = display_crop(source, (100, 200), (105, 205, 10, 20), "outline")
+        self.assertEqual(markers.size, outline.size)
+        self.assertEqual(markers.crop((10, 10, 40, 50)).tobytes(), source.tobytes())
+        self.assertNotEqual(outline.crop((10, 10, 40, 50)).tobytes(), source.tobytes())
+        with self.assertRaises(ValueError):
+            display_crop(source, (100, 200), (99, 205, 10, 20), "markers")
+
     def test_neighbor_overlap_changes_with_margin_but_target_stays_fixed(self):
         target = (20, 20, 12, 60)
         aligned_neighbor = (32, 20, 14, 60)
