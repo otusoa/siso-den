@@ -53,4 +53,12 @@ tasks:
       - { id: AI-H, reason: 外部送信・再送信の制御条件。 }
       - { id: AI-I, reason: 費用・予算の再判定条件。 }
     conditionalDocuments: []
+  - id: INT-T09
+    title: AI成果の版固定・旧成果保持・結果不明の照合
+    requiredDocuments:
+      - { id: POC-GUIDE, reason: T09の統合PoC実行要件と証拠要件。 }
+      - { id: AI-G, reason: 具体版・Run と Artifact の分離・元成果物の非上書き条件。 }
+      - { id: AI-H, reason: 記録後の再試行・再評価の条件。 }
+      - { id: INT, reason: INT-B/C の成果確定と処理パイプライン方針。 }
+    conditionalDocuments: []
 

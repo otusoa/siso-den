@@ -85,7 +85,7 @@ test('予算を再判定して足りなければ送信せず、並行 Run では
   )
   assert.deepEqual(rows[0], { reserved_cents: 0, used_cents: 100 })
   const { rows: rejected } = await database.db.execute(
-    sql`select outcome from ${aiAttempt} where outcome = 'rejected_budget'`,
+    sql`select outcome from ${aiAttempt} where outcome = 'rejected_budget' and run_id in (${runA}, ${runB})`,
   )
   assert.equal(rejected.length, 1)
 })

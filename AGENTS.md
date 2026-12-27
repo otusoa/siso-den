@@ -1,5 +1,9 @@
 # 設計ドキュメント
 
+## 第1期再設計の実装ロードマップ
+
+全体の実装順序・依存関係・垂直スライス計画は [第1期再設計 実装ロードマップ](docs/roadmap-phase1-redesign.md) を参照する。実測記録の正本は [Phase 1 基盤 PoC](docs/phase-1-poc.md) である。
+
 ## Codexの作業引き継ぎ
 
 登録済みPoCの開始時は `pnpm context:prepare <PoC ID>` を実行し、Manifestの優先順でWikiを確認する。再開時は `pnpm context:status` で進捗とキャッシュの確認日時を読む。終了時は実際の参照と検証結果を `pnpm context:save <進捗JSON>` で保存する。形式と同期方法は [AI Contextの使い方](docs/ai-context/README.md) を参照する。

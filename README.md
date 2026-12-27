@@ -141,6 +141,18 @@ node --test --test-timeout=30000 apps/server/poc/ai/pipeline.test.ts
 
 パイプラインは承認済み候補の順に試行し、各送信の直前に予算の原子予約と送信条件の再評価を行います。一時障害時は次の承認済み候補へ切り替え、未承認候補は呼びません。予算・送信条件のどちらかが拒否されれば Run は保留になり、外部送信は発生しません。試行ごとに Provider・結果・使用量・費用を `ai_poc_attempt` に記録します。
 
+### INT-T09 入力版固定・旧成果保持・結果不明の照合
+
+T08 と同じ検証用DBで `0008_t09_artifact` を含むマイグレーションを適用してから実行します。
+
+```powershell
+docker compose -f compose.poc.yaml up -d --wait postgres
+pnpm --filter @siso-den/server exec drizzle-kit migrate --config=drizzle.poc.config.ts
+node --test --test-timeout=30000 apps/server/poc/ai/versioned.test.ts
+```
+
+Run は開始時に入力版を固定し、成果は入力版ごとの通番で `ai_poc_artifact` に追記します。再生成でも旧成果を更新・削除しません。Provider が結果不明を返した場合は予算を予約したまま保留し、照合（`reconcile`）で判明するまで代替候補にも再送信しません。照合で成功なら再送信せず記録だけで確定し、lost なら失敗扱いで次の承認済み候補へ進みます。DB確定に失敗した場合は送信済みの記録が残り、再開時に再送信も再精算も行いません。
+
 ## 自動掲載
 
 .env に OPENAI_API_KEY を設定して再起動する。OPENAI_MODEL で gpt-4.1-mini を変更可能。

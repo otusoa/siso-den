@@ -57,6 +57,13 @@
       "when": 1798353964055,
       "tag": "0007_ai_pipeline",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798354310009,
+      "tag": "0008_t09_artifact",
+      "breakpoints": true
     }
   ]
 }
