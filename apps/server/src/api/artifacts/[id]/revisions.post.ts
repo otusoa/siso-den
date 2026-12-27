@@ -29,6 +29,7 @@ export default defineHandler(async (event) => {
       baseArtifactId: id.data,
       text: parsed.data.text,
       baseVersionId: parsed.data.baseVersionId,
+      ...(parsed.data.marks ? { marks: parsed.data.marks } : {}),
     })
     if (!result.ok) {
       return Response.json({

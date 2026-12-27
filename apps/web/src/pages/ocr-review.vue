@@ -1,13 +1,16 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { FetchError, ofetch } from 'ofetch'
 import {
   artifactDetailDtoSchema,
+  editorialMarkSchema,
   listArtifactsDtoSchema,
   listSourcesDtoSchema,
 } from '@siso-den/shared'
-import type { ArtifactDetailDto, ArtifactDto, SourceDto } from '@siso-den/shared'
+import type { ArtifactDetailDto, ArtifactDto, EditorialMark, SourceDto } from '@siso-den/shared'
+import OcrTypesetEditor from '../components/reader/OcrTypesetEditor.vue'
+import { computeGraphemeDiff } from '../utils/grapheme-diff'
 
 type LeftView = 'ocr' | 'image' | 'xml' | 'revision'
 
@@ -21,11 +24,40 @@ const artifacts = ref<ArtifactDto[]>([])
 const detail = ref<ArtifactDetailDto>()
 const leftView = ref<LeftView>('ocr')
 const xmlKind = ref<'alto' | 'raw'>('alto')
+const leftOcrTypeset = ref(false)
 
 const draftText = ref('')
+const draftMarks = ref<EditorialMark[]>([])
 const lastSavedText = ref('')
+const lastSavedMarksKey = ref('[]')
 const editorBaseVersionId = ref<string | null>(null)
-const dirty = computed(() => draftText.value !== lastSavedText.value)
+const typesetEditor = ref<InstanceType<typeof OcrTypesetEditor>>()
+const draftMarksKey = computed(() => JSON.stringify(draftMarks.value))
+const dirty = computed(() => draftText.value !== lastSavedText.value || draftMarksKey.value !== lastSavedMarksKey.value)
+
+function marksFromBody(body: Record<string, unknown>): EditorialMark[] {
+  const parsed = editorialMarkSchema.array().safeParse(body.marks ?? [])
+  return parsed.success ? parsed.data : []
+}
+
+function loadIntoEditor(text: string, marks: EditorialMark[]) {
+  draftText.value = text
+  draftMarks.value = [...marks]
+  typesetEditor.value?.loadContent(text, marks)
+}
+
+// 差分表示（正本には保存せず表示時に計算・DB-I REV-08）
+const compareViewMode = ref<'side' | 'unified'>('side')
+const compareVertical = ref(false)
+const draftDiffOpen = ref(false)
+const draftDiffSource = ref<'ocr' | 'saved'>('ocr')
+const draftDiffVertical = ref(false)
+
+const compareDiffParts = computed(() => compareItems.value.length === 2
+  ? computeGraphemeDiff(textOfArtifact(compareItems.value[0]), textOfArtifact(compareItems.value[1]))
+  : [])
+const draftDiffBaseText = computed(() => draftDiffSource.value === 'ocr' ? textOfArtifact(selectedBase.value) : lastSavedText.value)
+const draftDiffParts = computed(() => draftDiffOpen.value ? computeGraphemeDiff(draftDiffBaseText.value, draftText.value) : [])
 
 const state = ref<'loading' | 'ready' | 'error'>('loading')
 const message = ref('')
@@ -187,16 +219,17 @@ async function resetEditorForSeries() {
   editorBaseVersionId.value = headId
   if (headId) {
     const raw = await ofetch(`/api/artifacts/${headId}`, { retry: 0, signal: page.signal })
-    const headDto = (raw as { artifact?: ArtifactDto }).artifact
+    const headDto = artifactDetailDtoSchema.parse(raw).artifact
     if (headDto && typeof headDto.body.text === 'string') {
-      draftText.value = headDto.body.text
+      loadIntoEditor(headDto.body.text, marksFromBody(headDto.body))
     } else {
-      draftText.value = textOfArtifact(base)
+      loadIntoEditor(textOfArtifact(base), [])
     }
   } else {
-    draftText.value = textOfArtifact(base)
+    loadIntoEditor(textOfArtifact(base), [])
   }
   lastSavedText.value = draftText.value
+  lastSavedMarksKey.value = draftMarksKey.value
 }
 
 async function loadInitial() {
@@ -212,6 +245,9 @@ async function loadInitial() {
         await router.replace({ path: '/ocr-review', query: { id: sourceId.value, artifact: baseAltos.value[0].id } })
       }
       await refreshDetail()
+      // エディタコンポーネントが描画されてから内容を読み込む
+      state.value = 'ready'
+      await nextTick()
       await resetEditorForSeries()
     }
     state.value = 'ready'
@@ -247,6 +283,8 @@ async function applyRouteSelection() {
     await loadSources()
     await refreshArtifacts()
     await refreshDetail()
+    state.value = 'ready'
+    await nextTick()
     await resetEditorForSeries()
     state.value = 'ready'
   } catch (error) {
@@ -257,6 +295,7 @@ async function applyRouteSelection() {
 
 function confirmDiscardSwitch() {
   lastSavedText.value = draftText.value // dirty をリセットして切り替えを許可
+  lastSavedMarksKey.value = draftMarksKey.value
   applyRouteSelection()
 }
 
@@ -277,6 +316,7 @@ async function confirmPendingSwitch() {
   const target = pendingSwitch.value
   if (!target) return
   lastSavedText.value = draftText.value
+  lastSavedMarksKey.value = draftMarksKey.value
   pendingSwitch.value = null
   await router.push({ path: '/ocr-review', query: { id: target.sourceId, artifact: target.baseId } })
 }
@@ -326,7 +366,7 @@ async function copyRevisionToEditor(id: string) {
     const raw = await ofetch(`/api/artifacts/${id}`, { retry: 0, signal: page.signal })
     const item = artifactDetailDtoSchema.parse(raw).artifact
     if (typeof item.body.text === 'string') {
-      draftText.value = item.body.text
+      loadIntoEditor(item.body.text, marksFromBody(item.body))
       saveMessage.value = '選んだ校訂版の本文を編集欄に写しました（保存すると現在の最新版から新しい版として保存されます）。'
     }
   } catch (error) {
@@ -352,10 +392,11 @@ async function saveRevision() {
       method: 'POST',
       retry: 0,
       signal: page.signal,
-      body: { text: draftText.value, baseVersionId: editorBaseVersionId.value },
+      body: { text: draftText.value, baseVersionId: editorBaseVersionId.value, marks: draftMarks.value },
     })
     const created = (raw as { artifact: ArtifactDto }).artifact
     lastSavedText.value = draftText.value
+    lastSavedMarksKey.value = draftMarksKey.value
     editorBaseVersionId.value = created.id
     saving.value = false
     saveMessage.value = `保存済み（${formatTime(created.createdAt)} に新しい校訂版として保存しました）`
@@ -530,12 +571,23 @@ onBeforeUnmount(() => page.abort())
           </div>
           <p v-if="compareError" role="status">{{ compareError }}</p>
 
-          <div v-if="compareItems.length === 2" class="compare-area">
+          <div v-if="compareItems.length === 2" class="compare-area ocr-typeset">
             <div class="flex items-center justify-between gap-2 flex-wrap">
               <h3>選んだ2件の比較</h3>
-              <button type="button" @click="compareItems = []">比較を閉じる</button>
+              <div class="flex flex-wrap gap-2">
+                <button type="button" :aria-pressed="compareViewMode === 'side'" @click="compareViewMode = 'side'">左右に並べる</button>
+                <button type="button" :aria-pressed="compareViewMode === 'unified'" data-testid="compare-diff-toggle" @click="compareViewMode = 'unified'">差分を強調して見る</button>
+                <button v-if="compareViewMode === 'unified'" type="button" :aria-pressed="compareVertical" @click="compareVertical = !compareVertical">
+                  {{ compareVertical ? '差分を横書きにする' : '差分を縦書きにする' }}
+                </button>
+                <button type="button" @click="compareItems = []; compareViewMode = 'side'">比較を閉じる</button>
+              </div>
             </div>
-            <div class="compare-grid">
+            <p v-if="compareViewMode === 'unified'" class="muted diff-legend">
+              左（{{ kindLabel(compareItems[0]!) }}）をもとに、<del>削除された部分</del> と <ins>追加・書き換えられた部分</ins> を書記素単位で示しています（旧字・IVSを途中で切りません）。差分は保存されません。
+            </p>
+            <div v-if="compareViewMode === 'unified'" class="diff-content" :class="{ vertical: compareVertical }" data-testid="compare-diff-content"><template v-for="(part, i) in compareDiffParts" :key="i"><del v-if="part.type === 'remove'">{{ part.text }}</del><ins v-else-if="part.type === 'add'">{{ part.text }}</ins><span v-else>{{ part.text }}</span></template></div>
+            <div v-else class="compare-grid">
               <div v-for="(item, index) in compareItems" :key="item.id" class="pane">
                 <h4>{{ index === 0 ? 'A' : 'B' }}: {{ kindLabel(item) }}（{{ formatTime(item.createdAt) }}）</h4>
                 <div v-if="item.kind === 'ocr_raw'" class="pre-text xml-text">{{ rawXmlOf(item) }}</div>
@@ -583,8 +635,13 @@ onBeforeUnmount(() => page.abort())
                 </div>
 
                 <div v-if="leftView === 'ocr'" class="reading-body">
-                  <h3 class="pane-sub">OCRの基礎結果（読み取り専用・変更されません）</h3>
-                  <div class="pre-text reading-text">{{ textOfArtifact(selectedBase) }}</div>
+                  <div class="flex items-center justify-between flex-wrap gap-2">
+                    <h3 class="pane-sub">OCRの基礎結果（読み取り専用・変更されません）</h3>
+                    <button type="button" :aria-pressed="leftOcrTypeset" @click="leftOcrTypeset = !leftOcrTypeset">
+                      {{ leftOcrTypeset ? '横書きテキストで見る' : '縦書き組版で見る' }}
+                    </button>
+                  </div>
+                  <div class="pre-text reading-text" :class="{ 'vertical-reading': leftOcrTypeset }">{{ textOfArtifact(selectedBase) }}</div>
                 </div>
 
                 <div v-else-if="leftView === 'image'" class="image-body">
@@ -619,16 +676,30 @@ onBeforeUnmount(() => page.abort())
               </div>
 
               <div class="pane right-pane">
-                <label for="editorial-text" class="editor-label">校訂する本文（改行や古い字はそのまま保存されます）</label>
-                <textarea
-                  id="editorial-text"
-                  v-model="draftText"
-                  class="editor-textarea"
-                  rows="24"
-                  :disabled="!canEditOnSource || saving"
-                  spellcheck="false"
+                <OcrTypesetEditor
+                  ref="typesetEditor"
+                  v-model:text="draftText"
+                  v-model:marks="draftMarks"
+                  :can-edit="canEditOnSource"
+                  :saving="saving"
                 />
                 <p v-if="!canEditOnSource" class="muted">この史料を校訂・採用するには、研究者またはオーナー権限が必要です。</p>
+
+                <!-- 差分表示（書記素単位・縦書き切替・保存正本にしない） -->
+                <div class="draft-diff">
+                  <button type="button" :aria-expanded="draftDiffOpen" data-testid="draft-diff-open" @click="draftDiffOpen = !draftDiffOpen">
+                    {{ draftDiffOpen ? '差分パネルを閉じる' : '本文の差分を見る（基礎OCR・保存前との違い）' }}
+                  </button>
+                  <div v-if="draftDiffOpen" class="draft-diff-body ocr-typeset">
+                    <div class="flex flex-wrap items-center gap-2 my-2">
+                      <button type="button" :aria-pressed="draftDiffSource === 'ocr'" @click="draftDiffSource = 'ocr'">基礎OCRとの違い</button>
+                      <button type="button" :aria-pressed="draftDiffSource === 'saved'" @click="draftDiffSource = 'saved'">前回保存時からの変更</button>
+                      <button type="button" :aria-pressed="draftDiffVertical" @click="draftDiffVertical = !draftDiffVertical">{{ draftDiffVertical ? '横書きで見る' : '縦書きで見る' }}</button>
+                    </div>
+                    <div class="diff-content" :class="{ vertical: draftDiffVertical }" data-testid="draft-diff-content"><template v-for="(part, i) in draftDiffParts" :key="i"><del v-if="part.type === 'remove'">{{ part.text }}</del><ins v-else-if="part.type === 'add'">{{ part.text }}</ins><span v-else>{{ part.text }}</span></template></div>
+                  </div>
+                </div>
+
                 <div v-if="canEditOnSource" class="mt-3">
                   <button type="button" :disabled="saving" data-testid="save-button" @click="saveRevision">
                     {{ saving ? '保存中…' : '保存する' }}
@@ -777,4 +848,36 @@ select { min-height: 2.75rem; max-width: 100%; border-radius: 0.5rem; padding-in
   .editor-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .compare-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 }
+
+.vertical-reading {
+  writing-mode: vertical-rl;
+  height: 32rem;
+  line-break: strict;
+  text-spacing-trim: trim-start;
+}
+
+.diff-legend { font-size: 0.9rem; }
+.diff-content {
+  margin-top: 0.5rem;
+  padding: 0.85rem;
+  border: 1px solid var(--rule);
+  border-radius: 0.5rem;
+  background: var(--paper);
+  white-space: pre-wrap;
+  font-family: "Noto Serif JP", var(--reading-font);
+  font-size: 16px;
+  line-height: 1.9;
+  max-height: 26rem;
+  overflow: auto;
+}
+.diff-content.vertical {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  line-break: strict;
+  height: 26rem;
+  max-width: 100%;
+}
+.diff-content del { background: rgba(150, 70, 50, 0.14); text-decoration: line-through; text-decoration-thickness: 1.5px; }
+.diff-content ins { background: rgba(121, 92, 67, 0.2); text-decoration: underline; text-underline-offset: 0.18em; }
+.draft-diff { margin-top: 1rem; }
 </style>

@@ -33,6 +33,7 @@ export type SaveRevisionInput = {
   baseArtifactId: string
   text: string
   baseVersionId: string | null
+  marks?: import('@siso-den/shared').EditorialMark[]
 }
 
 // 校訂の保存: 基礎 ocr_alto ごとに1本の直線系列を対象に、OCC（baseVersionId 一致時のみ）で新しい ocr_revised を作る
@@ -100,6 +101,8 @@ export async function createEditorialRevision(
           sourceRunId: found.artifact.runId,
           ...(typeof baseBody.inputOriginalFileId === 'string' ? { inputOriginalFileId: baseBody.inputOriginalFileId } : {}),
           ...(typeof baseBody.engineVersion === 'string' ? { engineVersion: baseBody.engineVersion } : {}),
+          // 組版注釈は text とは別キーにのみ保持し、正本テキスト・採用本文には一切混入させない
+          ...(input.marks && input.marks.length ? { marks: input.marks } : {}),
         },
       }).returning()
 

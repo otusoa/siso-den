@@ -70,7 +70,7 @@ try {
   // 校訂の編集と保存（UIから）
   await page.getByRole('button', { name: 'OCRの基礎結果' }).click()
   const editMark = `時は神社の春（UI校訂 ${Date.now()}）\n２行目も保持する`
-  await page.locator('#editorial-text').fill(editMark)
+  await page.locator('.ocr-editor-content .ProseMirror').fill(editMark)
   await page.locator('[data-testid="save-button"]').click()
   await page.waitForFunction(() => {
     const el = document.querySelector('.right-pane .save-status')

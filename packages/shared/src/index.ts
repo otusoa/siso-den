@@ -161,10 +161,21 @@ export const artifactDetailDtoSchema = z.object({
 })
 export type ArtifactDetailDto = z.infer<typeof artifactDetailDtoSchema>
 
+// ルビ・割注・縦中横の付与範囲（text 内の UTF-16 コードユニット位置 [start, end)）。本文テキスト自体には混入させない
+export const editorialMarkSchema = z.strictObject({
+  type: z.enum(['ruby', 'warichu', 'tcy']),
+  start: z.number().int().min(0).max(1_000_000),
+  end: z.number().int().min(0).max(1_000_000),
+  rt: z.string().max(500).optional(),
+})
+export type EditorialMark = z.infer<typeof editorialMarkSchema>
+
 // 校訂保存: text には .trim() や正規化を一切掛けない（AI-G8-P03: 改行・空白・異体字を保存値のまま保つ）
+// marks は任意の組版注釈で、省略時は従来どおり text 系フィールドのみの body になる
 export const createEditorialRevisionRequestSchema = z.strictObject({
   text: z.string().max(1_000_000),
   baseVersionId: z.uuid().nullable(),
+  marks: z.array(editorialMarkSchema).max(200_000).optional(),
 })
 export type CreateEditorialRevisionRequest = z.infer<typeof createEditorialRevisionRequestSchema>
 
