@@ -36,7 +36,7 @@ const item = shallowRef<OpenSeadragon.TiledImage>()
 const transform = ref('')
 const state = ref<'loading' | 'ready' | 'failed'>('loading')
 const selecting = ref(false)
-const manual = ref<{ kind: 'manual', page: number, rect: Rect }>()
+const manual = defineModel<{ kind: 'manual', page: number, rect: Rect }>('manualRegion')
 const draft = ref<Rect>()
 let drag: { pointerId: number, point: OpenSeadragon.Point } | undefined
 let viewer: OpenSeadragon.Viewer | undefined
@@ -210,7 +210,6 @@ function cancelDrag() {
       <button v-if="manual" type="button" @click="manual = undefined">選択範囲を解除</button>
     </div>
     <p v-if="selecting" role="status">原典画像上をドラッグして範囲を選択してください。</p>
-    <p v-if="manual" role="status" data-testid="manual-region">手動選択 · {{ manual.page }}ページ · {{ manual.rect.join(', ') }} px</p>
     <p v-if="state === 'failed'" role="alert">原典画像を表示できませんでした。</p>
     <p v-else-if="state === 'loading'" role="status">原典画像を読み込み中です。</p>
     <p v-else-if="manifest?.pages.some(row => row.page === page) && !evaluationMatches" role="status">
@@ -236,7 +235,7 @@ function cancelDrag() {
             @keydown.space.prevent="!selecting && emit('marker', finding)"
           />
           <rect
-            v-if="draft ?? manual" class="manual-marker"
+            v-if="canDraw && (draft ?? manual)" class="manual-marker"
             :x="(draft ?? manual!.rect)[0]" :y="(draft ?? manual!.rect)[1]"
             :width="(draft ?? manual!.rect)[2]" :height="(draft ?? manual!.rect)[3]"
             vector-effect="non-scaling-stroke"

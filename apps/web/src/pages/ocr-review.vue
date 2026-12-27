@@ -86,6 +86,7 @@ const compareError = ref('')
 const referenceRevision = ref<ArtifactDto>()
 const pendingSwitch = ref<{ sourceId: number, baseId?: string } | null>(null)
 const previewPage = ref(1)
+const manualRegion = ref<{ kind: 'manual', page: number, rect: NonNullable<EvaluationFindingEntry['rect']> }>()
 const mobilePane = ref<'evaluation' | 'original' | 'editor'>('evaluation')
 const evaluationWidth = ref(21)
 const editorWidth = ref(35)
@@ -196,6 +197,10 @@ function selectMarker(finding: EvaluationFindingEntry) {
   evaluationVisible.value = true
   mobilePane.value = 'evaluation'
 }
+
+watch([previewUrl, () => selectedBase.value?.id, () => selectedBase.value?.body.inputSha256], () => {
+  manualRegion.value = undefined
+}, { flush: 'sync' })
 
 const canEditOnSource = computed(() => {
   const s = selectedSource.value
@@ -514,8 +519,6 @@ async function saveRevision() {
     lastSavedText.value = draftText.value
     lastSavedMarksKey.value = draftMarksKey.value
     editorBaseVersionId.value = created.id
-    saving.value = false
-    saveMessage.value = `保存済み（${formatTime(created.createdAt)} に新しい校訂版として保存しました）`
     try {
       await refreshArtifacts()
       await refreshDetail()
@@ -523,7 +526,8 @@ async function saveRevision() {
       // 保存自体は成功しているため、一覧の再読み込み失敗で保存結果を消さない
     }
     // 選択肢が存在するようになってから値を入れる（select の v-model 表示同期を確実にする）
-    adoptTargetId.value = created.id
+    selectAdoptCandidate(created.id)
+    saveMessage.value = `保存済み（${formatTime(created.createdAt)} に新しい校訂版として保存しました）`
   } catch (error) {
     if (await redirectIfUnauthorized(error)) return
     if (error instanceof FetchError && error.status === 409) {
@@ -555,7 +559,7 @@ async function reloadLatestHead() {
 }
 
 async function confirmAdopt() {
-  if (!adoptTargetId.value || !selectedSource.value || adopting.value) return
+  if (!adoptTargetId.value || !selectedSource.value || adopting.value || saving.value) return
   adopting.value = true
   adoptError.value = ''
   adoptMessage.value = ''
@@ -763,6 +767,7 @@ onBeforeUnmount(() => page.abort())
             >
               <div class="pane evaluation-pane">
                 <OcrEvaluationHistory
+                  :can-review="canEditOnSource"
                   v-if="selectedBase.runId && selectedBase.sourceId === sourceId"
                   :key="selectedBase.id" ref="evaluationHistory" :source-id="selectedBase.sourceId" :version="selectedBase.outputVersion"
                   :ocr-run-id="selectedBase.runId" :alto-artifact-id="selectedBase.id"
@@ -814,7 +819,11 @@ onBeforeUnmount(() => page.abort())
                     </label>
                     <button type="button" :disabled="previewPages.indexOf(previewPage) >= previewPages.length - 1" @click="changePreviewPage(1)">次のページ</button>
                   </div>
+                  <p v-if="manualRegion" role="status" data-testid="manual-region">
+                    手動選択 · {{ manualRegion.page }}ページ · {{ manualRegion.rect.join(', ') }} px
+                  </p>
                   <OcrOriginalViewer
+                    v-model:manual-region="manualRegion"
                     v-if="previewUrl" :key="selectedBase.id + ':' + previewUrl" :url="previewUrl" :page="previewPage"
                     :original-sha256="typeof selectedBase.body.inputSha256 === 'string' ? selectedBase.body.inputSha256 : undefined"
                     :alto="previewAlto" :manifest="evaluationManifest" :findings="evaluationFindings"
@@ -905,7 +914,7 @@ onBeforeUnmount(() => page.abort())
               </select>
 
               <div v-if="!showAdoptConfirm">
-                <button type="button" :disabled="!adoptTargetId" data-testid="adopt-open-button" @click="showAdoptConfirm = true">正式な原文として採用する</button>
+                <button type="button" :disabled="!adoptTargetId || saving" data-testid="adopt-open-button" @click="showAdoptConfirm = true">正式な原文として採用する</button>
               </div>
               <div v-else class="notice-box" role="group" aria-label="採用の確認">
                 <p>
@@ -913,7 +922,7 @@ onBeforeUnmount(() => page.abort())
                   現在の第{{ selectedSource.currentVersion }}版はそのまま残ります。
                 </p>
                 <div class="flex flex-wrap gap-2">
-                  <button type="button" :disabled="adopting" data-testid="adopt-confirm-button" @click="confirmAdopt">{{ adopting ? '採用しています…' : '採用を確定する' }}</button>
+                  <button type="button" :disabled="adopting || saving" data-testid="adopt-confirm-button" @click="confirmAdopt">{{ adopting ? '採用しています…' : '採用を確定する' }}</button>
                   <button type="button" :disabled="adopting" @click="showAdoptConfirm = false">やめる</button>
                 </div>
               </div>

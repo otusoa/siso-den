@@ -780,6 +780,15 @@ out.joinpath('fixture.json').write_text(json.dumps({
     assert.equal((await post(`/api/evaluations/artifacts/${artifactId}/reviews`, {
       regionId: 'target_line', findingId: 'issue_1', judgment: 'held', evidence: '根拠',
     }, member.cookie)).status, 404)
+    await adminPool.query('update siso.auth_user set stopped = true where id = $1', [revocable.id])
+    try {
+      const stoppedReview = await post(`/api/evaluations/artifacts/${artifactId}/reviews`, {
+        regionId: 'target_line', findingId: 'issue_1', judgment: 'held', evidence: '利用停止中',
+      }, revocable.cookie)
+      assert.ok([401, 403, 404].includes(stoppedReview.status), JSON.stringify(stoppedReview.body))
+    } finally {
+      await adminPool.query('update siso.auth_user set stopped = false where id = $1', [revocable.id])
+    }
 
     // 別トランザクションが公開範囲を更新中に確認を開始し、ロック取得後の値で拒否されることを確認する。
     const blocker = await adminPool.connect()
@@ -898,7 +907,7 @@ out.joinpath('fixture.json').write_text(json.dumps({
 
   await t.test('PC・モバイルで評価履歴を切り替え、旧詳細の応答を破棄する', {
     skip: process.env.SISO_QA07_BROWSER !== '1',
-    timeout: 110_000,
+    timeout: 150_000,
   }, async () => {
     // 別版参照の検証用に先に作った第2版を現行版にし、第3版への正式採用を検証する。
     await adminPool.query('update siso.sources set current_version = 2 where id = $1', [main.sourceId])
@@ -906,6 +915,7 @@ out.joinpath('fixture.json').write_text(json.dumps({
     const browser = await chromium.launch({ channel: 'msedge', headless: true })
     try {
       const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+      page.setDefaultTimeout(15_000)
       await page.context().addCookies(researcher.cookie.split('; ').map(pair => {
         const split = pair.indexOf('=')
         return { name: pair.slice(0, split), value: pair.slice(split + 1), url: origin }
@@ -1029,17 +1039,90 @@ out.joinpath('fixture.json').write_text(json.dumps({
         Math.abs(selectedBox.y + selectedBox.height - referenceBox.y - referenceBox.height))
       console.log(`手動矩形の往復誤差 ${dragError.toFixed(3)} CSS px、端点 ${endpointError} 原典px`)
       assert.ok(dragError <= 2)
+      await page.setViewportSize({ width: 390, height: 844 })
+      const panes = page.getByRole('group', { name: '作業領域' })
+      await panes.getByRole('button', { name: '評価', exact: true }).click()
+      await manual.waitFor({ state: 'hidden' })
+      await panes.getByRole('button', { name: '原典・OCR' }).click()
+      await manual.waitFor()
+      assert.equal((await manual.textContent()).trim(), result[0])
+      await page.setViewportSize({ width: 1280, height: 900 })
       await page.getByRole('button', { name: '選択範囲を解除' }).click()
       assert.equal(await manual.count(), 0)
+      await page.getByRole('button', { name: '矩形を選択', exact: true }).click()
+      await marker.scrollIntoViewIfNeeded()
+      const newDragBox = await marker.boundingBox()
+      assert.ok(newDragBox)
+      await page.mouse.move(newDragBox.x, newDragBox.y)
+      await page.mouse.down()
+      await page.mouse.move(newDragBox.x + newDragBox.width, newDragBox.y + newDragBox.height, { steps: 6 })
+      await page.mouse.up()
+      await manual.waitFor()
       await page.getByRole('button', { name: '次のページ', exact: true }).click()
       await viewer.waitFor()
+      assert.equal(await manual.count(), 0)
       assert.equal(await viewer.locator('.finding-marker').count(), 0)
       await findingList.first().click()
       await marker.waitFor()
+      assert.equal(await manual.count(), 0)
       await triggers.first().click()
       assert.equal(await viewer.locator('.finding-marker').count(), 0)
       await triggers.nth(next!.index).click()
       await marker.waitFor()
+
+      const reviewPath = `**/api/evaluations/artifacts/${next!.artifactId}/reviews`
+      let reviewPosts = 0
+      let loseReviewHistory = false
+      await page.route(new RegExp(`/api/evaluations/artifacts/${next!.artifactId}(?:\\?|$)`), async (route: {
+        abort: () => Promise<void>
+        continue: () => Promise<void>
+      }) => {
+        if (loseReviewHistory) {
+          loseReviewHistory = false
+          await route.abort()
+          return
+        }
+        await route.continue()
+      })
+      await page.route(reviewPath, async (route: {
+        fetch: (options: { maxRetries: number }) => Promise<{ status: () => number }>
+        abort: () => Promise<void>
+        continue: () => Promise<void>
+      }) => {
+        reviewPosts++
+        if (reviewPosts === 3) {
+          const response = await route.fetch({ maxRetries: 0 })
+          assert.equal(response.status(), 201)
+          loseReviewHistory = true
+          await route.abort()
+          return
+        }
+        await route.continue()
+      })
+      await findingList.first().click()
+      const reviewForm = page.getByRole('group', { name: 'この所見への判断を記録' })
+      for (const [judgment, status] of [['confirmed', '確認済み'], ['held', '保留'], ['dismissed', '却下']] as const) {
+        await reviewForm.getByRole('combobox').selectOption(judgment)
+        await reviewForm.getByLabel('根拠・補足（必須）').fill(`原典の確認 ${judgment}\n葛󠄀`)
+        await reviewForm.getByRole('button', { name: '判断を記録' }).evaluate((button: HTMLButtonElement) => {
+          button.click()
+          button.click()
+        })
+        if (judgment === 'dismissed') {
+          const refresh = page.getByRole('button', { name: '確認履歴を再取得' })
+          await page.getByText('確認履歴を取得できませんでした。履歴を再取得してください。').waitFor()
+          assert.equal(await reviewForm.getByRole('button', { name: '判断を記録' }).isDisabled(), true)
+          assert.equal(reviewPosts, 3)
+          await refresh.click()
+        }
+        await page.getByText('確認記録を保存しました。', { exact: true }).waitFor()
+        assert.match(await findingList.first().textContent(), new RegExp(status))
+        await page.getByLabel('所見詳細').getByText(`原典の確認 ${judgment} 葛󠄀`, { exact: true }).waitFor()
+      }
+      assert.equal(reviewPosts, 3)
+      for (const judgment of ['confirmed', 'held', 'dismissed']) {
+        await page.getByLabel('所見詳細').getByText(`原典の確認 ${judgment} 葛󠄀`, { exact: true }).waitFor()
+      }
 
       await page.setViewportSize({ width: 390, height: 844 })
       const mobile = page.getByRole('group', { name: '作業領域' })
@@ -1070,6 +1153,28 @@ out.joinpath('fixture.json').write_text(json.dumps({
       const adopted = await api(`/api/sources/${main.sourceId}/revisions/3`, {}, researcher.cookie)
       assert.equal(adopted.status, 200)
       assert.equal((adopted.body as { body: string }).body, '統合検証の校訂本文')
+
+      await page.setViewportSize({ width: 1280, height: 900 })
+      await page.getByRole('button', { name: '原典画像', exact: true }).click()
+      await page.getByRole('button', { name: '矩形を選択', exact: true }).click()
+      await marker.scrollIntoViewIfNeeded()
+      const lastBox = await marker.boundingBox()
+      assert.ok(lastBox)
+      await page.mouse.move(lastBox.x, lastBox.y)
+      await page.mouse.down()
+      await page.mouse.move(lastBox.x + lastBox.width, lastBox.y + lastBox.height, { steps: 6 })
+      await page.mouse.up()
+      await manual.waitFor()
+
+      // 同じ画面で履歴ナビゲーションによる原典の切り替えを検証する。
+      await page.evaluate((query: string) => {
+        const state = { ...history.state, position: history.state.position + 1 }
+        history.pushState(state, '', query)
+        window.dispatchEvent(new PopStateEvent('popstate', { state }))
+      }, `?id=${memberSource.sourceId}&artifact=${memberSource.altoId}`)
+      await page.getByRole('heading', { name: '一般史料M', exact: true }).waitFor()
+      await viewer.waitFor()
+      assert.equal(await manual.count(), 0)
     } finally {
       await browser.close()
     }

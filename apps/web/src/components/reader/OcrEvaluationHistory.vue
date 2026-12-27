@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ofetch } from 'ofetch'
+import { FetchError, ofetch } from 'ofetch'
 import { StepperItem, StepperRoot, StepperTitle, StepperTrigger } from 'reka-ui'
 import {
-  evaluationArtifactDetailDtoSchema, evaluationHistoryDtoSchema,
+  evaluationArtifactDetailDtoSchema, evaluationHistoryDtoSchema, evaluationReviewDtoSchema, recordEvaluationReviewRequestSchema,
   type EvaluationArtifactDetailDto, type EvaluationFindingEntry, type EvaluationHistoryDto,
+  type RecordEvaluationReviewRequest,
 } from '@siso-den/shared'
 
-const props = defineProps<{ sourceId: number, version: number, ocrRunId: string, altoArtifactId: string }>()
+const props = defineProps<{ sourceId: number, version: number, ocrRunId: string, altoArtifactId: string, canReview: boolean }>()
 const emit = defineEmits<{
   overlay: [manifest: EvaluationArtifactDetailDto['manifest'] | undefined, findings: EvaluationFindingEntry[], selected: EvaluationFindingEntry | undefined]
   locate: [finding: EvaluationFindingEntry]
@@ -35,6 +36,31 @@ const statusLabel = {
 }
 const issueLabel = { omission: '欠落', substitution: '置換', insertion: '挿入', annotation: '注釈', layout: 'レイアウト' }
 const judgmentLabel = { confirmed: '確認', held: '保留', dismissed: '却下' }
+const reviewStatusLabel = { ...judgmentLabel, confirmed: '確認済み' }
+const reviewJudgment = ref<RecordEvaluationReviewRequest['judgment']>()
+const evidence = ref('')
+const savingReview = ref(false)
+const reviewMessages = ref(new Map<string, string>())
+type PendingReview = {
+  request: RecordEvaluationReviewRequest
+  previousIds: Set<string>
+  createdId?: string
+}
+const pendingReviews = ref(new Map<string, PendingReview>())
+const artifactId = computed(() => detail.value?.artifact.id)
+const pendingReview = computed(() => artifactId.value ? pendingReviews.value.get(artifactId.value) : undefined)
+const reviewMessage = computed(() => artifactId.value ? reviewMessages.value.get(artifactId.value) : undefined)
+const reviewTarget = computed(() => JSON.stringify([artifactId.value, selectedFinding.value?.regionId, selectedFinding.value?.id]))
+const reviewInput = computed(() => recordEvaluationReviewRequestSchema.safeParse({
+  regionId: selectedFinding.value?.regionId,
+  findingId: selectedFinding.value?.id,
+  judgment: reviewJudgment.value,
+  evidence: evidence.value,
+}))
+watch(reviewTarget, () => {
+  reviewJudgment.value = undefined
+  evidence.value = ''
+}, { flush: 'sync' })
 const regionLabel: Record<string, string> = { evaluated: '評価済み', not_run: '未実行', invalid_response: '不正応答' }
 const formatTime = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'short', timeStyle: 'medium' }).format
 
@@ -45,6 +71,88 @@ function label(finding: EvaluationFindingEntry) {
 
 function reviewsOf(finding: EvaluationFindingEntry) {
   return detail.value?.reviews.filter(row => row.regionId === finding.regionId && row.findingId === finding.id) ?? []
+}
+
+function reviewStatus(finding: EvaluationFindingEntry) {
+  const latest = reviewsOf(finding).at(-1)
+  return latest ? reviewStatusLabel[latest.judgment] : '未確認'
+}
+
+async function fetchDetail(id: string, signal?: AbortSignal) {
+  const raw = await ofetch(`/api/evaluations/artifacts/${id}`, {
+    query: { sourceId: props.sourceId, ...scope.value }, retry: 0, cache: 'no-store', signal,
+  })
+  return evaluationArtifactDetailDtoSchema.parse(raw)
+}
+
+async function reconcileReview(id: string, pending: PendingReview) {
+  try {
+    const updated = await fetchDetail(id)
+    const match = updated.reviews.some(row => pending.createdId
+      ? row.id === pending.createdId
+      : row.isOwn && !pending.previousIds.has(row.id)
+        && row.regionId === pending.request.regionId && row.findingId === pending.request.findingId
+        && row.judgment === pending.request.judgment && row.evidence === pending.request.evidence)
+    if (artifactId.value === id) {
+      if (match && selectedFinding.value?.regionId === pending.request.regionId
+        && selectedFinding.value.id === pending.request.findingId) {
+        reviewJudgment.value = undefined
+        evidence.value = ''
+      }
+      // 所見の参照を維持し、履歴だけを更新する。
+      detail.value = { ...detail.value!, reviews: updated.reviews }
+    }
+    if (match || !pending.createdId) pendingReviews.value.delete(id)
+    reviewMessages.value.set(id, match
+      ? '確認記録を保存しました。'
+      : pending.createdId
+        ? '保存した記録を履歴で確認できません。履歴を再取得してください。'
+        : '履歴に今回の記録は見つかりませんでした。履歴を確認してから判断を記録してください。')
+  } catch {
+    reviewMessages.value.set(id, '確認履歴を取得できませんでした。履歴を再取得してください。')
+  }
+}
+
+async function refreshReview() {
+  const id = artifactId.value
+  const pending = pendingReview.value
+  if (!id || !pending || savingReview.value) return
+  savingReview.value = true
+  try {
+    await reconcileReview(id, pending)
+  } finally {
+    savingReview.value = false
+  }
+}
+
+async function saveReview() {
+  const id = artifactId.value
+  const input = reviewInput.value
+  if (!id || !input.success || !props.canReview || savingReview.value || pendingReview.value) return
+  const pending: PendingReview = {
+    request: input.data,
+    previousIds: new Set(detail.value?.reviews.map(row => row.id)),
+  }
+  savingReview.value = true
+  pendingReviews.value.set(id, pending)
+  reviewMessages.value.delete(id)
+  try {
+    try {
+      const raw = await ofetch(`/api/evaluations/artifacts/${id}/reviews`, {
+        method: 'POST', body: input.data, retry: 0,
+      })
+      pending.createdId = evaluationReviewDtoSchema.parse(raw).id
+    } catch (error) {
+      if (error instanceof FetchError && [400, 401, 403, 404, 422].includes(error.statusCode ?? 0)) {
+        pendingReviews.value.delete(id)
+        reviewMessages.value.set(id, '確認記録を保存できませんでした。対象の所見と操作権限を確認してください。')
+        return
+      }
+    }
+    await reconcileReview(id, pending)
+  } finally {
+    savingReview.value = false
+  }
 }
 
 function regionOf(finding: EvaluationFindingEntry) {
@@ -100,11 +208,9 @@ watch([() => selectedRun.value?.artifactId, retryDetail], async ([id], _, onClea
   detailState.value = id ? 'loading' : 'ready'
   if (!id) return
   try {
-    const raw = await ofetch(`/api/evaluations/artifacts/${id}`, {
-      query: { sourceId: props.sourceId, ...scope.value }, retry: 0, signal: request.signal,
-    })
+    const result = await fetchDetail(id, request.signal)
     if (request.signal.aborted) return
-    detail.value = evaluationArtifactDetailDtoSchema.parse(raw)
+    detail.value = result
     detailState.value = 'ready'
   } catch {
     if (!request.signal.aborted) detailState.value = 'error'
@@ -166,7 +272,7 @@ watch([() => selectedRun.value?.artifactId, retryDetail], async ([id], _, onClea
             <option :value="undefined">すべて</option><option v-for="(name, key) in issueLabel" :key="key" :value="key">{{ name }}</option>
           </select></label>
           <label>確認状態 <select v-model="judgment">
-            <option :value="undefined">すべて</option><option v-for="(name, key) in judgmentLabel" :key="key" :value="key">{{ name }}</option>
+            <option :value="undefined">すべて</option><option v-for="(name, key) in reviewStatusLabel" :key="key" :value="key">{{ name }}</option>
           </select></label>
           <label>判読可能性 <select v-model="readability">
             <option :value="undefined">すべて</option><option value="readable">判読不能以外</option><option value="unreadable">判読不能</option>
@@ -177,7 +283,7 @@ watch([() => selectedRun.value?.artifactId, retryDetail], async ([id], _, onClea
           <ul aria-label="所見一覧">
             <li v-for="finding in findings" :key="JSON.stringify([finding.regionId, finding.id])">
               <button type="button" :aria-pressed="selectedFinding === finding" @click="selectedFinding = finding; emit('locate', finding)">
-                {{ finding.page }}ページ · {{ label(finding) }} · {{ reviewsOf(finding).length ? judgmentLabel[reviewsOf(finding).at(-1)!.judgment] : '未確認' }}
+                {{ finding.page }}ページ · {{ label(finding) }} · {{ reviewStatus(finding) }}
                 <span class="excerpt">{{ regionOf(finding)?.text }}</span>
               </button>
             </li>
@@ -199,17 +305,36 @@ watch([() => selectedRun.value?.artifactId, retryDetail], async ([id], _, onClea
               <dd v-if="selectedFinding.rect">{{ selectedFinding.rect.join(', ') }}</dd>
               <dt v-if="selectedFinding.reportedRect">AIの申告座標（未検証）</dt>
               <dd v-if="selectedFinding.reportedRect">{{ selectedFinding.reportedRect.join(', ') }}</dd>
+              <dt>確認状態</dt><dd>{{ reviewStatus(selectedFinding) }}</dd>
               <dt>確認履歴</dt>
               <dd v-if="reviewsOf(selectedFinding).length">
                 <ul><li v-for="row in reviewsOf(selectedFinding)" :key="row.id">
-                  {{ judgmentLabel[row.judgment] }} · {{ formatTime(new Date(row.createdAt)) }}<span v-if="row.isOwn"> · 自分</span>
+                  {{ judgmentLabel[row.judgment] }} · {{ formatTime(new Date(row.createdAt)) }} · {{ row.isOwn ? '自分' : '他の確認者' }}
                   <div class="verbatim">{{ row.evidence }}</div>
                 </li></ul>
               </dd>
               <dd v-else>未確認</dd>
             </dl>
+            <form v-if="canReview" @submit.prevent="saveReview">
+              <fieldset :disabled="savingReview || !!pendingReview">
+                <legend>この所見への判断を記録</legend>
+                <label>判断
+                  <select v-model="reviewJudgment" required>
+                    <option :value="undefined" disabled>選択してください</option>
+                    <option v-for="(name, key) in judgmentLabel" :key="key" :value="key">{{ name }}</option>
+                  </select>
+                </label>
+                <label>根拠・補足（必須）
+                  <textarea v-model="evidence" required maxlength="2000" rows="3" />
+                </label>
+                <button type="submit" :disabled="!reviewInput.success">判断を記録</button>
+              </fieldset>
+            </form>
           </div>
         </div>
+        <p v-if="savingReview" role="status">確認履歴を照合中です。</p>
+        <p v-else-if="reviewMessage" role="status">{{ reviewMessage }}</p>
+        <button v-if="pendingReview" type="button" :disabled="savingReview" @click="refreshReview">確認履歴を再取得</button>
       </template>
     </template>
   </section>
@@ -231,6 +356,9 @@ button { border: 1px solid #cdbda8; padding: 0.35rem 0.6rem; border-radius: 0.3r
 .verbatim { white-space: pre-wrap; overflow-wrap: anywhere; }
 dd { margin: 0 0 0.55rem; }
 dt { font-weight: 600; }
+fieldset { display: grid; gap: 0.5rem; min-inline-size: 0; }
+fieldset label { display: grid; gap: 0.25rem; }
+textarea { width: 100%; resize: vertical; }
 @container (min-width: 33rem) {
   .findings { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
 }
