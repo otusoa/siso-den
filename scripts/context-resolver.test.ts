@@ -50,6 +50,20 @@ test('推移依存と深度上限', () => {
   assert.ok(resolveTask(data, 'INT-T04', 2).documents.some(doc => doc.id === 'DB-H'))
 })
 
+test('取得関係はdepends_onのみ。references、integrates、constrainsは索引参照に留める', () => {
+  const data = loadContext()
+  const poc = data.index.documents.find(doc => doc.id === 'POC-GUIDE')!
+  poc.dependsOn = []
+  poc.relations.depends_on = []
+  poc.relations.references = ['DB-H']
+  poc.relations.integrates = ['DB-H']
+  poc.relations.constrains = ['DB-H']
+  const result = resolveTask(data, 'INT-T01', 2)
+  assert.ok(!result.documents.some(doc => doc.id === 'DB-H'))
+  poc.relations.depends_on = ['DB-H']
+  assert.ok(resolveTask(data, 'INT-T01', 2).documents.some(doc => doc.id === 'DB-H'))
+})
+
 test('旧決定の除外と検証状態の独立', () => {
   const result = resolveTask(loadContext(), 'INT-T04')
   assert.ok(!result.decisions.some(decision => decision.id === 'INT-C-INITIAL-F'))
@@ -76,8 +90,16 @@ test('T04のManifest、キャッシュ更新と引き継ぎ', async () => {
     }
     assert.equal(await syncDocument(root, url, 'fixture', mock), 'updated')
     assert.equal(await syncDocument(root, url, 'fixture', mock), 'unchanged')
+    const concurrent = await Promise.all([
+      syncDocument(root, url, 'fixture', mock),
+      syncDocument(root, url, 'fixture', mock),
+    ])
+    assert.deepEqual(concurrent.sort(), ['unchanged', 'unchanged'])
     revision++
     assert.equal(await syncDocument(root, url, 'fixture', mock), 'updated')
+    revision = 1
+    await assert.rejects(syncDocument(root, url, 'fixture', mock), /古いリビジョン/)
+    revision = 2
     await assert.rejects(syncDocument(root, url, 'fixture', async () => new Response(null, { status: 503 })), /503/)
     const cached = cacheStatus(root, url)
     assert.equal(cached.state, 'cached_unconfirmed')

@@ -12,6 +12,7 @@ const documentSchema = z.object({
   dependsOn: z.array(z.string()),
   status: z.enum(['active', 'superseded', 'archived']).default('active'),
   kind: z.string().min(1).default('research'),
+  section: z.string().optional(),
   relations: z.object({
     depends_on: z.array(z.string()).default([]), references: z.array(z.string()).default([]),
     integrates: z.array(z.string()).default([]), constrains: z.array(z.string()).default([]),
@@ -42,6 +43,7 @@ const tasksSchema = z.object({
   tasks: z.array(z.object({
     id: z.string().regex(/^[A-Z][A-Z0-9-]*$/),
     title: z.string().min(1),
+    summary: z.string().optional(),
     requiredDocuments: z.array(taskReferenceSchema),
     conditionalDocuments: z.array(taskReferenceSchema.extend({ condition: z.string().min(1) })),
   })),
@@ -228,7 +230,7 @@ export function createManifest(context: ContextData, taskId: string, root: strin
   return {
     version: 1, taskId: task.id, title: task.title, generatedAt: new Date().toISOString(),
     sourceOfTruth: context.index.sourceOfTruth,
-    summary: taskId === 'INT-T04' ? 'docs/ai-context/summaries/INT-T04.md' : undefined,
+    summary: task.summary,
     documents: documents.map(({ id, url, requirement, reasons }, index) => ({
       id, url, requirement, reasons, priority: index + 1,
       sync: requirement === '必須' || includeConditional,

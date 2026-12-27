@@ -6,20 +6,12 @@
 
 本プロジェクトの設計の正本はOutline Wikiで管理する。
 
-作業開始前に、以下のドキュメントを取得し、
-担当領域に関連する設計文書を確認すること。
+作業開始時はAI向け状況把握マニュアルを入口として取得し、担当PoCのContext Manifestを生成する。Manifestに記載された文書を優先順に確認し、必要な場合だけ条件付き文書を取得する。固定URL一覧を毎回一律取得しない。
 
 - AI向け状況把握マニュアル
   https://outline-wiki.pitamai.com/doc/ai1-PNe7gShRWP
 
-- Abstract
-  https://outline-wiki.pitamai.com/doc/abstract1-mqF8e79HWP
-
-- INT統合技術研究
-  https://outline-wiki.pitamai.com/doc/int-tong-he-ji-shu-yan-jiu-int-af-cU7Drj9G8j
-
-- AI向けPoC総合
-  https://outline-wiki.pitamai.com/doc/aipoc-CSy2rqxD9d
+担当タスクの文書一覧と条件付き参照は `pnpm context:prepare <PoC ID>` で生成する。
 
 ## 作業規則
 

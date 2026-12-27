@@ -1,4 +1,17 @@
 tasks:
+  - id: INT-T02
+    title: PostgreSQL・Drizzleの移行と制約
+    requiredDocuments:
+      - { id: POC-GUIDE, reason: INT-T02の統合PoC参照文書。 }
+      - { id: DB, reason: DB-A/B/F/J〜Nの個別条件とDB設計方針。 }
+    conditionalDocuments: []
+  - id: INT-T03
+    title: DB更新とGraphile Worker Job登録の原子性
+    requiredDocuments:
+      - { id: POC-GUIDE, reason: INT-T03の統合PoC参照文書。 }
+      - { id: INT, reason: INT-Cの処理パイプライン統合方針。 }
+      - { id: DB-H, reason: 永続Jobの登録とDBトランザクション条件。 }
+    conditionalDocuments: []
   - id: INT-T01
     title: Workspace・型共有・起動と本番Docker
     requiredDocuments:
@@ -13,6 +26,7 @@ tasks:
     conditionalDocuments: []
   - id: INT-T04
     title: Worker再試行・停止復旧・重複確定防止
+    summary: docs/ai-context/summaries/INT-T04.md
     requiredDocuments:
       - id: POC-GUIDE
         reason: T04の実行順、証拠要件、未検証を合格扱いしない記録方法。
@@ -24,3 +38,9 @@ tasks:
       - id: ABSTRACT
         condition: 統合方針の背景や研究来歴との関係を確認する場合。
         reason: 上位の目的と、設計方針・実証結果を区別する前提。
+  - id: INT-T06
+    title: Better Auth初期化・招待・認可
+    requiredDocuments:
+      - { id: POC-GUIDE, reason: INT-T06の統合PoC参照文書。 }
+      - { id: AUTH, reason: AUTH-A〜Hの認証・招待・認可条件。 }
+    conditionalDocuments: []

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, openSync, closeSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { z } from 'zod'
 
@@ -11,6 +11,36 @@ const content = z.object({
 const snapshot = content.extend({
   sha256: z.string(), checkedAt: z.iso.datetime(), etag: z.string().optional(),
 })
+const locks = new Map<string, Promise<void>>()
+
+async function withCacheLock<T>(path: string, action: () => Promise<T>): Promise<T> {
+  mkdirSync(dirname(path), { recursive: true })
+  const prior = locks.get(path) ?? Promise.resolve()
+  let release!: () => void
+  const current = new Promise<void>(resolve => { release = resolve })
+  const queued = prior.then(() => current)
+  locks.set(path, queued)
+  await prior
+  const lockPath = path + '.lock'
+  const deadline = Date.now() + 15000
+  let descriptor: number | undefined
+  try {
+    while (descriptor === undefined) {
+      try { descriptor = openSync(lockPath, 'wx', 0o600) } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || Date.now() >= deadline) throw error
+        await new Promise(resolve => setTimeout(resolve, 25))
+      }
+    }
+    return await action()
+  } finally {
+    if (descriptor !== undefined) {
+      closeSync(descriptor)
+      unlinkSync(lockPath)
+    }
+    release()
+    if (locks.get(path) === queued) locks.delete(path)
+  }
+}
 
 export function readJson(path: string): unknown {
   try {
@@ -47,30 +77,33 @@ export function cacheStatus(root: string, url: string) {
 }
 
 export async function syncDocument(root: string, url: string, token: string, request = fetch) {
-  const previous = cacheStatus(root, url)
   const source = new URL(url)
   if (source.origin !== wikiOrigin || !/^\/doc\/[\w-]+$/.test(source.pathname)) {
     throw new Error('Outlineの文書URLが不正です')
   }
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
-  }
-  if (previous.etag) headers['If-None-Match'] = previous.etag
-  const response = await request(wikiOrigin + '/api/documents.info', {
-    method: 'POST', headers, redirect: 'error', signal: AbortSignal.timeout(15000),
-    body: JSON.stringify({ id: source.pathname.slice('/doc/'.length) }),
+  const path = join(root, 'originals', hash(url) + '.json')
+  return withCacheLock(path, async () => {
+    const previous = cacheStatus(root, url)
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
+    }
+    if (previous.etag) headers['If-None-Match'] = previous.etag
+    const response = await request(wikiOrigin + '/api/documents.info', {
+      method: 'POST', headers, redirect: 'error', signal: AbortSignal.timeout(15000),
+      body: JSON.stringify({ id: source.pathname.slice('/doc/'.length) }),
+    })
+    const checkedAt = new Date().toISOString()
+    if (response.status === 304 && previous.state === 'cached_unconfirmed') {
+      writeJson(previous.path, { ...snapshot.parse(readJson(previous.path)), checkedAt })
+      return 'unchanged'
+    }
+    if (!response.ok) throw new Error(`Outline HTTP ${response.status}`)
+    const data = z.object({ data: content }).parse(await response.json()).data
+    const sha256 = hash(data.text)
+    if (previous.revision !== undefined && data.revision < previous.revision) {
+      throw new Error('Outlineが保存済みより古いリビジョンを返しました')
+    }
+    writeJson(previous.path, { ...data, sha256, checkedAt, etag: response.headers.get('etag') ?? undefined })
+    return previous.revision === data.revision && previous.sha256 === sha256 ? 'unchanged' : 'updated'
   })
-  const checkedAt = new Date().toISOString()
-  if (response.status === 304 && previous.state === 'cached_unconfirmed') {
-    writeJson(previous.path, { ...snapshot.parse(readJson(previous.path)), checkedAt })
-    return 'unchanged'
-  }
-  if (!response.ok) throw new Error(`Outline HTTP ${response.status}`)
-  const data = z.object({ data: content }).parse(await response.json()).data
-  const sha256 = hash(data.text)
-  if (previous.revision !== undefined && data.revision < previous.revision) {
-    throw new Error('Outlineが保存済みより古いリビジョンを返しました')
-  }
-  writeJson(previous.path, { ...data, sha256, checkedAt, etag: response.headers.get('etag') ?? undefined })
-  return previous.revision === data.revision && previous.sha256 === sha256 ? 'unchanged' : 'updated'
 }
