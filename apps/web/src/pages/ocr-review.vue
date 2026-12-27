@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { FetchError, ofetch } from 'ofetch'
+import { CollapsibleContent, CollapsibleRoot, CollapsibleTrigger } from 'reka-ui'
 import {
   artifactDetailDtoSchema,
   editorialMarkSchema,
@@ -10,6 +11,7 @@ import {
 } from '@siso-den/shared'
 import type { ArtifactDetailDto, ArtifactDto, EditorialMark, SourceDto } from '@siso-den/shared'
 import OcrTypesetEditor from '../components/reader/OcrTypesetEditor.vue'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { computeGraphemeDiff } from '../utils/grapheme-diff'
 
 type LeftView = 'ocr' | 'image' | 'xml' | 'revision'
@@ -23,6 +25,11 @@ const userRole = ref<string>()
 const artifacts = ref<ArtifactDto[]>([])
 const detail = ref<ArtifactDetailDto>()
 const leftView = ref<LeftView>('ocr')
+const historyOpen = ref(false)
+const artifactsOpen = ref(false)
+const copyOcrConfirmOpen = ref(false)
+const copyOcrButton = ref<HTMLButtonElement>()
+let focusEditorAfterCopy = false
 const xmlKind = ref<'alto' | 'raw'>('alto')
 const leftOcrTypeset = ref(false)
 
@@ -199,6 +206,7 @@ async function refreshDetail() {
 
 // 系列を切り替えたときに編集欄を初期化する（自動上書きではなく開始時のみ）
 async function resetEditorForSeries() {
+  copyOcrConfirmOpen.value = false
   saveMessage.value = ''
   saveError.value = ''
   adoptMessage.value = ''
@@ -354,10 +362,38 @@ async function showRevisionOnLeft(id: string) {
     const raw = await ofetch(`/api/artifacts/${id}`, { retry: 0, signal: page.signal })
     referenceRevision.value = artifactDetailDtoSchema.parse(raw).artifact
     leftView.value = 'revision'
+    historyOpen.value = false
   } catch (error) {
     if (await redirectIfUnauthorized(error)) return
     saveError.value = '校訂版を読み込めませんでした。'
   }
+}
+
+function copyOcrToEditor(confirmed = false) {
+  if (!selectedBase.value || !canEditOnSource.value || saving.value) return
+  const text = textOfArtifact(selectedBase.value)
+  if (!text) return
+
+  const hasChanges = draftText.value !== text || draftMarks.value.length > 0
+  const hasContent = draftText.value.length > 0 || draftMarks.value.length > 0
+  if (hasChanges && hasContent && !confirmed) {
+    copyOcrConfirmOpen.value = true
+    return
+  }
+
+  if (hasChanges) {
+    loadIntoEditor(text, [])
+    saveMessage.value = '基礎OCRの本文を編集欄に写しました。誤認識を訂正して保存してください。'
+  }
+  if (confirmed) focusEditorAfterCopy = true
+  else typesetEditor.value?.focusEditor()
+}
+
+function restoreFocusAfterCopy(event: Event) {
+  event.preventDefault()
+  if (focusEditorAfterCopy) typesetEditor.value?.focusEditor()
+  else copyOcrButton.value?.focus()
+  focusEditorAfterCopy = false
 }
 
 async function copyRevisionToEditor(id: string) {
@@ -368,6 +404,7 @@ async function copyRevisionToEditor(id: string) {
     if (typeof item.body.text === 'string') {
       loadIntoEditor(item.body.text, marksFromBody(item.body))
       saveMessage.value = '選んだ校訂版の本文を編集欄に写しました（保存すると現在の最新版から新しい版として保存されます）。'
+      historyOpen.value = false
     }
   } catch (error) {
     if (await redirectIfUnauthorized(error)) return
@@ -535,10 +572,12 @@ onBeforeUnmount(() => page.abort())
           </div>
         </div>
 
-        <!-- 1. OCR成果の一覧 -->
-        <section class="card" aria-labelledby="artifacts-heading">
-          <h2 id="artifacts-heading">1. 確認するOCR成果を選ぶ</h2>
-          <p class="muted">「ALTO 4.4」はOCRの正本となる成果、「生XML」はエンジンの出力そのもの、「校訂版」は人が編集して保存したものです。過去の成果は上書きされません。</p>
+        <CollapsibleRoot v-model:open="artifactsOpen" as="section" class="card disclosure">
+          <h2 class="disclosure-heading">
+            <CollapsibleTrigger type="button">{{ artifactsOpen ? 'OCR成果の一覧を閉じる' : 'OCR成果を切り替える・比較する' }}</CollapsibleTrigger>
+            <span v-if="selectedBase" class="muted">校訂対象 {{ sourceRangeLabel(selectedBase) }} · {{ formatTime(selectedBase.createdAt) }}</span>
+          </h2>
+          <CollapsibleContent>
           <p v-if="!artifacts.length">この史料にはまだOCR成果がありません。先にOCRの実行を行ってください。</p>
           <ul v-else class="artifact-list">
             <li v-for="a in artifacts" :key="a.id" class="artifact-row" :class="{ selected: a.id === selectedBaseId || (a.kind === 'ocr_revised' && a.baseArtifactId === selectedBaseId) }">
@@ -595,52 +634,66 @@ onBeforeUnmount(() => page.abort())
               </div>
             </div>
           </div>
-        </section>
+          </CollapsibleContent>
+        </CollapsibleRoot>
 
         <template v-if="selectedBase && detail">
           <!-- 校訂履歴（直線の系統） -->
-          <section class="card" aria-labelledby="history-heading">
-            <h2 id="history-heading">校訂の履歴</h2>
-            <p v-if="!versionsWithMeta.length" class="muted">まだ保存された校訂版はありません。下の編集欄を「保存する」と最初の校訂版が作られます。</p>
+          <CollapsibleRoot v-model:open="historyOpen" as="section" class="card disclosure" aria-labelledby="history-heading">
+            <h2 id="history-heading" class="disclosure-heading">
+              <CollapsibleTrigger type="button">{{ historyOpen ? '校訂の履歴を閉じる' : '校訂の履歴' }}（{{ versionsWithMeta.length }}件）</CollapsibleTrigger>
+            </h2>
+            <CollapsibleContent>
+            <p v-if="!versionsWithMeta.length" class="muted">校訂を保存すると、ここに履歴が表示されます。</p>
             <ul v-else class="history-list">
-              <li v-for="v in versionsWithMeta" :key="v.id" class="flex flex-wrap items-center justify-between gap-2">
+              <li v-for="v in [...versionsWithMeta].reverse()" :key="v.id" class="flex flex-wrap items-center justify-between gap-2">
                 <span>
                   {{ formatTime(v.createdAt) }}
                   <strong v-if="v.isHead">（最新の校訂）</strong>
                   <span v-if="v.adoptedVersion">（採用済み・第{{ v.adoptedVersion }}版）</span>
                 </span>
                 <span class="flex flex-wrap gap-2">
-                  <button type="button" @click="showRevisionOnLeft(v.id)">左に表示</button>
+                  <button type="button" @click="showRevisionOnLeft(v.id)">参照欄に表示</button>
                   <button v-if="canEditOnSource" type="button" @click="copyRevisionToEditor(v.id)">編集欄に写す</button>
                   <button v-if="!v.adopted" type="button" @click="selectAdoptCandidate(v.id); showAdoptConfirm = true">{{ v.isHead ? 'この版を採用へ進める' : 'この版を採用候補にする' }}</button>
                 </span>
               </li>
             </ul>
-          </section>
+            </CollapsibleContent>
+          </CollapsibleRoot>
 
           <!-- 2. 校訂エリア -->
           <section class="card" aria-labelledby="edit-heading">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <h2 id="edit-heading">2. 校訂する</h2>
+              <h2 id="edit-heading">本文を校訂する</h2>
               <p class="status-text" role="status">{{ dirty ? '● 編集中（未保存の変更があります）' : '保存済みの状態です' }}</p>
             </div>
 
             <div class="editor-grid">
               <div class="pane left-pane">
-                <div class="switch-bar flex flex-wrap gap-2" role="group" aria-label="左側の表示切替">
+                <div class="reference-heading flex items-center justify-between flex-wrap gap-2">
+                  <h3 class="pane-sub">参照欄</h3>
+                  <button v-if="leftView === 'ocr'" type="button" :aria-pressed="leftOcrTypeset" @click="leftOcrTypeset = !leftOcrTypeset">
+                    {{ leftOcrTypeset ? '横書きで表示' : '縦書きで表示' }}
+                  </button>
+                </div>
+                <div class="switch-bar flex flex-wrap gap-2" role="group" aria-label="参照欄の表示切替">
                   <button type="button" :aria-pressed="leftView === 'ocr'" @click="leftView = 'ocr'">OCRの基礎結果</button>
                   <button type="button" :aria-pressed="leftView === 'image'" @click="leftView = 'image'; previewFailed = false">原典画像</button>
                   <button type="button" :aria-pressed="leftView === 'xml'" @click="leftView = 'xml'">生XML・ALTO</button>
                   <button v-if="referenceRevision" type="button" :aria-pressed="leftView === 'revision'" @click="leftView = 'revision'">選んだ校訂版</button>
+                  <button v-if="leftView === 'ocr' && canEditOnSource && textOfArtifact(selectedBase)" ref="copyOcrButton" class="copy-ocr" type="button" :disabled="saving" @click="copyOcrToEditor()">OCR本文を編集欄に写す →</button>
                 </div>
+                <ConfirmDialog
+                  v-model:open="copyOcrConfirmOpen"
+                  title="編集欄をOCR本文に置き換えますか？"
+                  description="編集欄の本文と注釈が置き換わります。保存済みの校訂版は履歴から開けます。"
+                  confirm-label="置き換える"
+                  @confirm="copyOcrToEditor(true)"
+                  @close-auto-focus="restoreFocusAfterCopy"
+                />
 
                 <div v-if="leftView === 'ocr'" class="reading-body">
-                  <div class="flex items-center justify-between flex-wrap gap-2">
-                    <h3 class="pane-sub">OCRの基礎結果（読み取り専用・変更されません）</h3>
-                    <button type="button" :aria-pressed="leftOcrTypeset" @click="leftOcrTypeset = !leftOcrTypeset">
-                      {{ leftOcrTypeset ? '横書きテキストで見る' : '縦書き組版で見る' }}
-                    </button>
-                  </div>
                   <div class="pre-text reading-text" :class="{ 'vertical-reading': leftOcrTypeset }">{{ textOfArtifact(selectedBase) }}</div>
                 </div>
 
@@ -682,13 +735,26 @@ onBeforeUnmount(() => page.abort())
                   v-model:marks="draftMarks"
                   :can-edit="canEditOnSource"
                   :saving="saving"
-                />
+                >
+                  <template #actions>
+                    <div v-if="canEditOnSource" class="save-actions">
+                      <button class="save-primary" type="button" :disabled="saving" data-testid="save-button" @click="saveRevision">
+                        {{ saving ? '保存中…' : '保存する' }}
+                      </button>
+                      <p v-if="saveMessage" class="save-status" role="status">{{ saveMessage }}</p>
+                      <div v-if="saveError">
+                        <p role="alert">{{ saveError }}</p>
+                        <button v-if="conflictHeadId !== null || saveError.includes('ほかの編集')" type="button" @click="reloadLatestHead">最新の校訂版を読み込む</button>
+                      </div>
+                    </div>
+                  </template>
+                </OcrTypesetEditor>
                 <p v-if="!canEditOnSource" class="muted">この史料を校訂・採用するには、研究者またはオーナー権限が必要です。</p>
 
                 <!-- 差分表示（書記素単位・縦書き切替・保存正本にしない） -->
                 <div class="draft-diff">
                   <button type="button" :aria-expanded="draftDiffOpen" data-testid="draft-diff-open" @click="draftDiffOpen = !draftDiffOpen">
-                    {{ draftDiffOpen ? '差分パネルを閉じる' : '本文の差分を見る（基礎OCR・保存前との違い）' }}
+                    {{ draftDiffOpen ? '差分を閉じる' : '本文の差分を見る' }}
                   </button>
                   <div v-if="draftDiffOpen" class="draft-diff-body ocr-typeset">
                     <div class="flex flex-wrap items-center gap-2 my-2">
@@ -700,23 +766,13 @@ onBeforeUnmount(() => page.abort())
                   </div>
                 </div>
 
-                <div v-if="canEditOnSource" class="mt-3">
-                  <button type="button" :disabled="saving" data-testid="save-button" @click="saveRevision">
-                    {{ saving ? '保存中…' : '保存する' }}
-                  </button>
-                  <p v-if="saveMessage" class="save-status" role="status">{{ saveMessage }}</p>
-                  <div v-if="saveError" class="mt-2">
-                    <p role="alert">{{ saveError }}</p>
-                    <button v-if="conflictHeadId !== null || saveError.includes('ほかの編集')" type="button" @click="reloadLatestHead">最新の校訂版を読み込む</button>
-                  </div>
-                </div>
               </div>
             </div>
           </section>
 
           <!-- 3. 正式採用 -->
           <section class="card" aria-labelledby="adopt-heading">
-            <h2 id="adopt-heading">3. 正式な原文として採用する</h2>
+            <h2 id="adopt-heading">正式な原文として採用する</h2>
             <p class="muted">
               採用すると新しい版（第{{ selectedSource.currentVersion + 1 }}版）が作られます。今の第{{ selectedSource.currentVersion }}版は上書きされず残ります。保存されていない編集中の内容は採用されません。
             </p>
@@ -757,6 +813,22 @@ onBeforeUnmount(() => page.abort())
 </template>
 
 <style scoped>
+.card.disclosure { padding-block: 0.65rem; }
+.disclosure-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  margin: 0;
+  font-size: 1rem;
+}
+.disclosure-heading .muted { font-size: 0.85rem; font-weight: normal; }
+.disclosure [data-state="open"] > .artifact-list,
+.disclosure [data-state="open"] > .history-list { margin-top: 0.5rem; max-height: 20rem; overflow: auto; }
+.history-list li { padding-block: 0.4rem; }
+.save-actions { margin-top: 0.75rem; }
+.review-main button { min-height: 2rem; padding: 0.2rem 0.45rem; font-size: 0.85rem; }
+.save-actions .save-primary { background: var(--ink); color: var(--surface); font-weight: 700; padding-inline: 0.75rem; }
 .review-main {
   max-width: 84rem;
   padding: clamp(0.75rem, 3vw, 2.5rem);
@@ -795,10 +867,14 @@ onBeforeUnmount(() => page.abort())
 }
 
 .editor-grid, .compare-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+.editor-grid { --ocr-pane-height: 26rem; }
 .pane { min-width: 0; }
 .pane-sub { font-size: 1rem; margin-block: 0.5rem; }
-.switch-bar { margin-bottom: 0.5rem; }
+.reference-heading { min-height: 2rem; margin-bottom: 0.35rem; }
+.reference-heading .pane-sub { margin: 0; }
+.switch-bar { margin-bottom: 0.35rem; gap: 0.25rem; }
 .switch-bar button[aria-pressed="true"] { background: var(--paper); font-weight: 700; }
+.switch-bar .copy-ocr { font-weight: 700; background: var(--paper); }
 
 .pre-text {
   margin: 0;
@@ -812,6 +888,7 @@ onBeforeUnmount(() => page.abort())
   overflow: auto;
 }
 .reading-text { font-family: var(--reading-font); font-size: clamp(1.0625rem, 1rem + 0.3vw, 1.25rem); line-height: 1.85; }
+.reading-body .reading-text { box-sizing: border-box; height: var(--ocr-pane-height); }
 .xml-text { font-size: 0.85rem; font-family: monospace; }
 
 .original-image {
@@ -823,21 +900,7 @@ onBeforeUnmount(() => page.abort())
   background: var(--paper);
 }
 
-.editor-label { display: block; font-weight: 700; margin-bottom: 0.4rem; }
-.editor-textarea {
-  box-sizing: border-box;
-  width: 100%;
-  padding: 0.75rem;
-  border: 1px solid var(--control-border);
-  border-radius: 0.5rem;
-  background: var(--surface);
-  color: var(--ink);
-  font-family: var(--reading-font);
-  font-size: clamp(1.0625rem, 1rem + 0.3vw, 1.25rem);
-  line-height: 1.85;
-  resize: vertical;
-}
-.editor-textarea:focus-visible, select:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+select:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 .save-status { margin-top: 0.5rem; font-weight: 700; color: var(--ink); }
 .status-text { margin: 0; font-weight: 700; }
 .adopt-label { display: block; margin-bottom: 0.3rem; font-weight: 700; }
@@ -845,13 +908,17 @@ select { min-height: 2.75rem; max-width: 100%; border-radius: 0.5rem; padding-in
 .xml-select { display: block; margin-bottom: 0.5rem; }
 
 @media (min-width: 64rem) {
-  .editor-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .compare-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 }
 
+@media (min-width: 72rem) {
+  .editor-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
+
 .vertical-reading {
+  box-sizing: border-box;
+  width: 100%;
   writing-mode: vertical-rl;
-  height: 32rem;
   line-break: strict;
   text-spacing-trim: trim-start;
 }

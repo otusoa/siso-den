@@ -2,6 +2,8 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { EditorContent, useEditor } from '@tiptap/vue-3'
 import { StarterKit } from '@tiptap/starter-kit'
+import undoIcon from '@material-symbols/svg-400/outlined/undo.svg?url'
+import redoIcon from '@material-symbols/svg-400/outlined/redo.svg?url'
 import type { EditorialMark } from '@siso-den/shared'
 import type { PmDoc } from '../../typesetting/model'
 import { extractEditorialMarks, extractPlainText, extractRuns, textToProseMirror } from '../../typesetting/model'
@@ -26,6 +28,9 @@ const emit = defineEmits<{
 }>()
 
 const rubyRt = ref('')
+const rubyTarget = ref('')
+const rubyInput = ref<HTMLInputElement>()
+const rubySelection = ref<{ from: number; to: number }>()
 const markMessage = ref('')
 const editDirection = ref<'horizontal' | 'vertical'>('horizontal')
 const previewDirection = ref<'vertical' | 'horizontal'>('vertical')
@@ -37,7 +42,7 @@ const previewAllPages = ref(false)
 const pageHtmls = ref<string[]>([])
 const paginationLossless = ref(true)
 const measureHost = ref<HTMLElement>()
-const imeEventCount = ref(0)
+const previewOpen = ref(false)
 
 const editor = useEditor({
   extensions: [
@@ -56,11 +61,15 @@ const editor = useEditor({
     TcyMark,
   ],
   content: textToProseMirror(props.text, props.marks),
+  editable: props.canEdit && !props.saving,
   editorProps: {
     attributes: {
       class: 'ocr-prosemirror',
       spellcheck: 'false',
       'aria-label': '校訂する本文',
+      'aria-describedby': 'ocr-edit-help',
+      'aria-multiline': 'true',
+      role: 'textbox',
     },
   },
   onCreate({ editor: instance }) {
@@ -69,6 +78,7 @@ const editor = useEditor({
     void nextTick(recomputePages)
   },
   onUpdate({ editor: instance }) {
+    closeRubyInput()
     // AI-G8: 正規化・trim・改行変換なしでそのまま抽出する
     emit('update:text', extractPlainText(instance.getJSON() as PmDoc))
     emit('update:marks', extractEditorialMarks(instance.getJSON() as PmDoc))
@@ -78,20 +88,73 @@ const editor = useEditor({
   },
 })
 
+watch([editor, () => props.canEdit, () => props.saving], ([instance, canEdit, saving]) => {
+  instance?.setEditable(canEdit && !saving, false)
+})
+
 function runMarkAction(fn: (instance: NonNullable<typeof editor.value>) => MarkApplyResult) {
   if (!editor.value) return
   markMessage.value = fn(editor.value).message
 }
 
+function closeRubyInput() {
+  rubySelection.value = undefined
+  rubyTarget.value = ''
+  rubyRt.value = ''
+}
+
+async function openRubyInput() {
+  const instance = editor.value
+  if (!instance) return
+  const { from, to } = instance.state.selection
+  if (from === to) {
+    markMessage.value = '本文でルビを付ける文字を選択してください。'
+    instance.commands.focus()
+    return
+  }
+  rubySelection.value = { from, to }
+  rubyTarget.value = instance.state.doc.textBetween(from, to, ' ')
+  rubyRt.value = ''
+  markMessage.value = ''
+  await nextTick()
+  rubyInput.value?.focus()
+}
+
+function submitRuby() {
+  const instance = editor.value
+  const selection = rubySelection.value
+  if (!instance || !selection || !props.canEdit || props.saving) return
+  if (!rubyRt.value.trim()) {
+    markMessage.value = 'ルビの読みを入力してください。'
+    rubyInput.value?.focus()
+    return
+  }
+  instance.commands.setTextSelection(selection)
+  const reading = rubyRt.value
+  closeRubyInput()
+  runMarkAction((current) => applyRubyMark(current, reading))
+}
+
+function cancelRuby() {
+  const selection = rubySelection.value
+  closeRubyInput()
+  if (selection) editor.value?.chain().setTextSelection(selection).focus().run()
+}
+
 // 外部（履歴から読み込み・系列切替など）から本文とマークを読み込む公開メソッド
 function loadContent(text: string, marks: EditorialMark[]) {
+  closeRubyInput()
   if (editor.value) {
     editor.value.commands.setContent(textToProseMirror(text, marks))
   }
   emit('update:text', text)
   void nextTick(recomputePages)
 }
-defineExpose({ loadContent })
+function focusEditor() {
+  editor.value?.commands.focus('start')
+}
+
+defineExpose({ loadContent, focusEditor })
 
 const lineHtmls = computed(() => {
   const doc = editor.value?.getJSON() as PmDoc | undefined
@@ -117,7 +180,7 @@ const pageStyle = computed(() => ({
 
 function recomputePages() {
   const host = measureHost.value
-  if (!host || !editor.value) return
+  if (!previewOpen.value || !host || !editor.value) return
   // onTransaction 経由で最新のエディタ内容からも測り直す
   const latestLines = buildNativeLineElements(extractRuns(editor.value.getJSON() as PmDoc))
   host.style.writingMode = previewDirection.value === 'vertical' ? 'vertical-rl' : 'horizontal-tb'
@@ -141,37 +204,44 @@ watch([lineHtmls, previewDirection, previewFontSize, previewColumns], () => {
   typesetPage.value = 1
   void nextTick(recomputePages)
 }, { flush: 'post' })
+
+watch(previewOpen, recomputePages, { flush: 'post' })
 </script>
 
 <template>
   <div class="ocr-typeset-editor">
-    <div class="flex items-center justify-between flex-wrap gap-2 mb-2">
-      <span class="editor-label">校訂する本文（改行や古い字はそのまま保存されます）</span>
-      <span class="muted ime-note">IME変換の観測: {{ imeEventCount }}回（手動確認待ち）</span>
-    </div>
-
-    <div class="editor-toolbar flex flex-wrap items-center gap-2" role="group" aria-label="組版マークの操作">
-      <input v-model="rubyRt" type="text" class="ruby-input" placeholder="ルビの読み（例: かみ）" aria-label="ルビの読み">
-      <button type="button" :disabled="!canEdit || saving" data-testid="mark-ruby" @click="runMarkAction((e) => applyRubyMark(e, rubyRt))">ルビ</button>
-      <button type="button" :disabled="!canEdit || saving" data-testid="mark-warichu" @click="runMarkAction(applyWarichuMark)">割注</button>
-      <button type="button" :disabled="!canEdit || saving" data-testid="mark-tcy" @click="runMarkAction(applyTcyMark)">縦中横（2文字まで）</button>
-      <button type="button" :disabled="!canEdit || saving" @click="runMarkAction(clearTypesetMarks)">マーク解除</button>
-      <button type="button" :disabled="!canEdit || saving" @click="editor?.chain().focus().undo().run()">元に戻す</button>
-      <button type="button" :disabled="!canEdit || saving" @click="editor?.chain().focus().redo().run()">やり直す</button>
+    <div class="editor-heading flex items-center justify-between flex-wrap gap-2">
+      <h3 class="editor-label">編集欄</h3>
       <button type="button" :aria-pressed="editDirection === 'vertical'" @click="editDirection = editDirection === 'vertical' ? 'horizontal' : 'vertical'">
-        {{ editDirection === 'vertical' ? '編集欄を横書きに' : '編集欄を縦書きに' }}
+        {{ editDirection === 'vertical' ? '横書きで編集' : '縦書きで編集' }}
       </button>
     </div>
-    <p class="muted mark-help">文字を選んでルビ・割注・縦中横を付けられます。本文テキストには読みを混ぜず、ルビ等は注釈マークとして本文と一緒に保存・再読み込みされます。編集は横書き（または切替で縦書き）、見た目の最終組版は下のプレビューで確認してください。</p>
-    <p v-if="markMessage" class="mark-status" role="status">{{ markMessage }}</p>
-
-    <div class="editor-frame" :class="{ vertical: editDirection === 'vertical' }" @compositionstart="imeEventCount++" @compositionend="imeEventCount++">
+    <div v-if="canEdit" class="editor-toolbar" role="group" aria-label="本文の編集と組版">
+      <button class="icon-button" type="button" aria-label="元に戻す" title="元に戻す" :disabled="saving || !editor?.can().undo()" @click="editor?.chain().focus().undo().run()"><img :src="undoIcon" alt=""></button>
+      <button class="icon-button" type="button" aria-label="やり直す" title="やり直す" :disabled="saving || !editor?.can().redo()" @click="editor?.chain().focus().redo().run()"><img :src="redoIcon" alt=""></button>
+      <button type="button" class="ruby-apply" :disabled="saving" :aria-expanded="Boolean(rubySelection)" data-testid="mark-ruby" @mousedown.prevent @click="openRubyInput">ルビ</button>
+      <button type="button" :disabled="saving" data-testid="mark-warichu" @click="runMarkAction(applyWarichuMark)">割注</button>
+      <button type="button" :disabled="saving" data-testid="mark-tcy" @click="runMarkAction(applyTcyMark)">縦中横</button>
+      <button type="button" :disabled="saving" @click="runMarkAction(clearTypesetMarks)">注釈解除</button>
+    </div>
+    <form v-if="canEdit && rubySelection" class="ruby-controls" aria-label="ルビを付ける" @submit.prevent="submitRuby">
+      <label for="ocr-ruby-reading" class="ruby-target">「{{ rubyTarget }}」の読み</label>
+      <input id="ocr-ruby-reading" ref="rubyInput" v-model="rubyRt" type="text" class="ruby-input" placeholder="例 かみ" :disabled="saving" @keydown.esc.stop.prevent="cancelRuby">
+      <button type="submit" class="ruby-apply" :disabled="saving">付ける</button>
+      <button type="button" @click="cancelRuby">キャンセル</button>
+    </form>
+    <div class="editor-frame" :class="{ vertical: editDirection === 'vertical' }">
       <EditorContent :editor="editor" class="ocr-editor-content" />
     </div>
 
-    <section class="typeset-preview ocr-typeset" aria-label="組版プレビュー">
+    <p id="ocr-edit-help" class="mark-help" v-if="canEdit">本文の文字を選んで「ルビ」を押し、読みを入力して Enter で付けます。</p>
+    <p id="ocr-edit-help" class="mark-help" v-else>閲覧専用です。</p>
+    <p v-if="markMessage" class="mark-status" role="status">{{ markMessage }}</p>
+    <slot name="actions" />
+
+    <details class="typeset-preview ocr-typeset" @toggle="previewOpen = ($event.currentTarget as HTMLDetailsElement).open">
+      <summary>組版プレビュー</summary>
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <h3 class="pane-sub">組版プレビュー（ブラウザ標準の縦組み・割注・縦中横）</h3>
         <span class="muted">{{ typesetPage }} / {{ pageHtmls.length }}ページ</span>
       </div>
       <div class="preview-controls flex flex-wrap items-center gap-2 mb-2">
@@ -199,7 +269,7 @@ watch([lineHtmls, previewDirection, previewFontSize, previewColumns], () => {
           <button type="button" :aria-pressed="previewAllPages" @click="previewAllPages = !previewAllPages">{{ previewAllPages ? '1ページずつ見る' : '全ページ並べる' }}</button>
         </template>
       </div>
-      <div v-if="previewMode === 'paged'" class="paged-stage" data-testid="ocr-paged-stage">
+      <div v-if="previewMode === 'paged'" class="paged-stage" data-testid="ocr-paged-stage" role="region" aria-label="組版プレビューのページ" tabindex="0">
         <div
           v-for="(html, index) in visiblePageHtmls"
           :key="index"
@@ -216,19 +286,31 @@ watch([lineHtmls, previewDirection, previewFontSize, previewColumns], () => {
         :style="{ fontSize: `${previewFontSize}px` }"
         v-html="allBodyHtml"
       />
-      <p class="muted preview-note">文字の配置・禁則・約物はブラウザ標準に任せ、ページ分割は非表示コンテナでの列幅計測で行います（振り分け前後の一致: {{ paginationLossless ? '欠落なし' : '要確認' }}）。</p>
+      <p v-if="!paginationLossless" class="muted preview-note">プレビューのページ分割に欠落がないか確認してください。</p>
       <div ref="measureHost" class="native-page typeset-measure-host" aria-hidden="true" />
-    </section>
+    </details>
   </div>
 </template>
 
 <style scoped>
-.editor-label { font-weight: 700; }
+.editor-label { font-size: 1.1rem; font-weight: 700; margin: 0; }
+.editor-heading { min-height: 2rem; margin-bottom: 0.35rem; }
+.editor-toolbar, .ruby-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 0.25rem; }
+.editor-toolbar { margin-bottom: 0.35rem; }
+.ocr-typeset-editor button:not(.save-primary) { min-height: 2rem; padding: 0.2rem 0.45rem; font-size: 0.85rem; }
+.ruby-controls { max-width: 100%; margin: 0 0 0.35rem; padding: 0.35rem; border-radius: 0.45rem; background: #f2e8d8; }
+.ruby-controls label { font-size: 0.85rem; font-weight: 700; }
+.ruby-target { max-width: 100%; overflow-wrap: anywhere; }
+.ocr-typeset-editor .ruby-apply { background: #654629; border-color: #654629; color: #fff; }
+.editor-toolbar .icon-button { display: inline-grid; place-items: center; width: 2rem; padding: 0; }
+.icon-button img { width: 1.15rem; height: 1.15rem; }
+.typeset-preview summary { cursor: pointer; font-weight: 600; padding-block: 0.35rem; }
 .ruby-input {
-  min-height: 2.75rem;
-  width: 13rem;
+  box-sizing: border-box;
+  min-height: 2rem;
+  width: 5rem;
   max-width: 100%;
-  padding: 0.25rem 0.6rem;
+  padding: 0.2rem 0.4rem;
   border: 1px solid var(--control-border);
   border-radius: 0.5rem;
   background: var(--surface);
@@ -236,32 +318,37 @@ watch([lineHtmls, previewDirection, previewFontSize, previewColumns], () => {
 }
 .mark-help { font-size: 0.88rem; margin-block: 0.4rem; }
 .mark-status { margin: 0 0 0.4rem; font-size: 0.92rem; font-weight: 700; }
-.ime-note { font-size: 0.8rem; }
 .editor-frame {
   border: 1px solid var(--control-border);
   border-radius: 0.5rem;
   background: var(--surface);
-  max-height: 26rem;
+  box-sizing: border-box;
+  height: var(--ocr-pane-height, 26rem);
   overflow: auto;
 }
-.editor-frame.vertical { max-height: none; overflow-x: auto; }
+.editor-frame:focus-within { outline: 2px solid var(--ink); outline-offset: 2px; }
+.editor-frame.vertical { overflow-x: auto; }
+.ocr-editor-content { min-height: 100%; }
 .ocr-editor-content :deep(.ocr-prosemirror) {
-  min-height: 14rem;
+  box-sizing: border-box;
+  min-height: calc(var(--ocr-pane-height, 26rem) - 2px);
   padding: 0.85rem;
   outline: none;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
   font-family: "Noto Serif JP", var(--reading-font);
-  font-size: 15px;
+  font-size: 1.05rem;
   line-height: 1.85;
 }
 .editor-frame.vertical .ocr-editor-content :deep(.ocr-prosemirror) {
   writing-mode: vertical-rl;
-  height: 22rem;
-  min-height: 22rem;
+  height: calc(var(--ocr-pane-height, 26rem) - 2px);
   width: max-content;
   min-width: 100%;
 }
 .ocr-editor-content :deep(.siso-ruby rt) { font-size: 0.58em; line-height: 1.2; }
+.ocr-editor-content :deep(.siso-ruby-base) { background: #f2e8d8; border-radius: 0.15em; }
 .ocr-editor-content :deep(.siso-warichu) { border-bottom: 1px dashed var(--ink); }
 .ocr-editor-content :deep(.siso-tcy) { text-decoration: underline; text-underline-offset: 0.2em; }
 
@@ -281,7 +368,8 @@ watch([lineHtmls, previewDirection, previewFontSize, previewColumns], () => {
   text-spacing-trim: trim-start;
   overflow: hidden;
 }
-.paged-stage { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.75rem; }
+.paged-stage { display: flex; flex-wrap: wrap; gap: 0.75rem; overflow-x: auto; }
+.paged-stage > .native-page { flex: 0 0 auto; margin-inline: auto; }
 .multicol-native {
   padding: 0.85rem;
   border: 1px solid var(--rule);

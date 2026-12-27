@@ -60,6 +60,7 @@ try {
   pass('左ペインの「原典画像」でサーバー描画された原典PNGが表示される')
 
   // 比較表示
+  await page.getByRole('button', { name: 'OCR成果を切り替える・比較する' }).click()
   const boxes = page.locator('.compare-check input')
   await boxes.nth(0).check()
   await boxes.nth(1).check()
