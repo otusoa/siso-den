@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright-core'
 
-test('ブラウザ履歴と遅延した接続確認の取消', { timeout: 45000 }, async (t) => {
+async function openBrowser(t) {
   const socket = createServer()
   await new Promise((resolve, reject) => socket.once('error', reject).listen(0, '127.0.0.1', resolve))
   const { port } = socket.address()
@@ -30,6 +30,11 @@ test('ブラウザ履歴と遅延した接続確認の取消', { timeout: 45000 
   const browser = await chromium.launch({ channel: 'msedge' })
   t.after(() => browser.close())
   const page = await browser.newPage()
+  return { page, origin }
+}
+
+test('ブラウザ履歴と遅延した接続確認の取消', { timeout: 45000 }, async (t) => {
+  const { page, origin } = await openBrowser(t)
   await page.goto(origin)
   await page.getByRole('link', { name: 'API 接続確認' }).click()
   await page.waitForURL('**/poc/health')
@@ -52,4 +57,56 @@ test('ブラウザ履歴と遅延した接続確認の取消', { timeout: 45000 
   await page.getByRole('button', { name: '取り消す' }).click()
   await page.getByRole('status').filter({ hasText: '接続確認を取り消しました。' }).waitFor()
   assert.match((await failed).failure().errorText, /abort/i)
+})
+
+test('未認証の史料閲覧をログインへ転送し、認証後に版を復元する', { timeout: 45000 }, async (t) => {
+  const { page, origin } = await openBrowser(t)
+  const target = '/sources?id=7&version=2'
+  let authenticated = false
+  let expired = false
+  await page.route('**/api/sources', (route) => {
+    if (!authenticated) return route.fulfill({ status: 401, json: {} })
+    return route.fulfill({ json: { sources: [{
+      id: 7, title: '合成史料', visibility: 'member', currentVersion: 3, createdAt: '2026-12-27', updatedAt: '2026-12-27',
+    }] } })
+  })
+  await page.route('**/api/sources/7/revisions/*', (route) => expired
+    ? route.fulfill({ status: 401, json: {} })
+    : route.fulfill({ json: { sourceId: 7, version: 2, body: '第2版の本文', metadata: {}, createdAt: '2026-12-27' } }))
+  await page.route('**/api/auth/sign-in/username', (route) => {
+    authenticated = true
+    expired = false
+    return route.fulfill({ json: {} })
+  })
+  await page.route('**/api/auth/sign-out', (route) => {
+    authenticated = false
+    return route.fulfill({ json: { success: true } })
+  })
+
+  async function signIn() {
+    await page.getByRole('heading', { name: 'ログイン' }).waitFor()
+    await page.getByLabel('ユーザー名').fill('fixture')
+    await page.getByLabel('パスワード').fill('synthetic-password')
+    await page.getByRole('button', { name: 'ログイン', exact: true }).click()
+  }
+
+  await page.goto(origin + target)
+  await page.waitForURL((url) => url.pathname === '/login')
+  assert.equal(new URL(page.url()).searchParams.get('returnTo'), target)
+  await signIn()
+  await page.waitForURL(origin + target)
+  await page.getByText('第2版の本文').waitFor()
+
+  expired = true
+  await page.reload()
+  await page.waitForURL((url) => url.pathname === '/login')
+  assert.equal(new URL(page.url()).searchParams.get('returnTo'), target)
+  assert.equal(await page.getByText('第2版の本文').count(), 0)
+  await signIn()
+  await page.getByRole('button', { name: 'ログアウト' }).click()
+  await page.waitForURL(origin + '/login')
+
+  await page.goto(origin + '/login?returnTo=%2F%2Fexample.invalid%2Foutside')
+  await signIn()
+  await page.waitForURL(origin + '/sources')
 })

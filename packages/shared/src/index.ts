@@ -28,6 +28,7 @@ export const sourceDtoSchema = z.object({
   updatedAt: z.string(),
 })
 export type SourceDto = z.infer<typeof sourceDtoSchema>
+export const listSourcesDtoSchema = z.object({ sources: z.array(sourceDtoSchema) })
 
 // 機能2: 原典ファイル POST /api/sources/:id/originals（multipart: file + version）
 export const originalFileDtoSchema = z.object({

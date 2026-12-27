@@ -5,7 +5,7 @@ import type { OriginalFileDto } from '@siso-den/shared'
 import { getAuth, isOwner } from '../../../auth/auth'
 import { getDatabase } from '../../../db/connection'
 import { originalFiles, sourceRevisions, sources } from '../../../db/schema'
-import { publishOriginal, stageOriginal } from '../../../storage/originals'
+import { discardStagedOriginal, OriginalIntegrityError, publishOriginal, stageOriginal } from '../../../storage/originals'
 
 // 機能2: 原典ファイル保存 POST /api/sources/:id/originals（owner限定・multipart: file + version）
 // フローはT05実績: ステージング→検証→ファイル確定→DB参照確定。既存原典は上書きしない。
@@ -40,7 +40,7 @@ export default defineHandler(async (event) => {
   if (!(file instanceof File) || !Number.isInteger(version) || version < 1) {
     return error('INVALID_REQUEST', 'file と version が必要です', 400)
   }
-  if (file.size > MAX_BYTES) return error('SIZE_LIMIT', '原典ファイルが大きすぎます', 413)
+  if (file.size > MAX_BYTES) return error('size_limit', '原典ファイルが大きすぎます', 413)
 
   const [source] = await db.select().from(sources).where(eq(sources.id, sourceId))
   if (!source) return error('NOT_FOUND', '対象の史料が見つかりません', 404)
@@ -48,36 +48,44 @@ export default defineHandler(async (event) => {
     .where(and(eq(sourceRevisions.sourceId, sourceId), eq(sourceRevisions.version, version)))
   if (!revision) return error('REVISION_NOT_FOUND', '対象の版が見つかりません', 404)
 
-  // ステージング（ハッシュ計算）→ 重複検査 → ファイル確定 → DB参照確定
   const bytes = new Uint8Array(await file.arrayBuffer())
   const entry = await stageOriginal(storageRoot, bytes)
-  const [duplicate] = await db.select().from(originalFiles).where(and(
-    eq(originalFiles.sourceId, sourceId),
-    eq(originalFiles.version, version),
-    eq(originalFiles.sha256, entry.sha256),
-  ))
-  if (duplicate) return error('DUPLICATE', '同じ内容の原典が既に登録されています', 409)
-  await publishOriginal(storageRoot, entry)
+  try {
+    // 一意制約で重複を判定し、原典を確定してからDB参照をコミットする。
+    const record = await db.transaction(async (tx) => {
+      const [inserted] = await tx.insert(originalFiles).values({
+        id: entry.id,
+        sourceId,
+        version,
+        filename: file.name,
+        size: entry.size,
+        sha256: entry.sha256,
+        mimeType: file.type || 'application/octet-stream',
+      }).onConflictDoNothing({
+        target: [originalFiles.sourceId, originalFiles.version, originalFiles.sha256],
+      }).returning()
+      if (inserted) await publishOriginal(storageRoot, entry)
+      return inserted
+    })
+    if (!record) return error('duplicate', '同じ内容の原典が既に登録されています', 409)
 
-  const [record] = await db.insert(originalFiles).values({
-    id: entry.id,
-    sourceId,
-    version,
-    filename: file.name,
-    size: entry.size,
-    sha256: entry.sha256,
-    mimeType: file.type || 'application/octet-stream',
-  }).returning()
-
-  const dto: OriginalFileDto = {
-    id: record.id,
-    sourceId: record.sourceId,
-    version: record.version,
-    filename: record.filename,
-    size: record.size,
-    sha256: record.sha256,
-    mimeType: record.mimeType,
-    createdAt: record.createdAt.toISOString(),
+    const dto: OriginalFileDto = {
+      id: record.id,
+      sourceId: record.sourceId,
+      version: record.version,
+      filename: record.filename,
+      size: record.size,
+      sha256: record.sha256,
+      mimeType: record.mimeType,
+      createdAt: record.createdAt.toISOString(),
+    }
+    return Response.json(dto, { status: 201, headers: { 'cache-control': 'no-store' } })
+  } catch (cause) {
+    if (cause instanceof OriginalIntegrityError) return error('hash_mismatch', '原典ファイルの整合性を確認できませんでした', 422)
+    throw cause
+  } finally {
+    await discardStagedOriginal(storageRoot, entry).catch((cause: unknown) => {
+      console.error('原典の一時ファイルを削除できませんでした', entry.id, cause)
+    })
   }
-  return Response.json(dto, { status: 201, headers: { 'cache-control': 'no-store' } })
 })

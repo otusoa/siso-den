@@ -1,8 +1,8 @@
 # 思想往来
 
-Node.js 24.x と pnpm 12.29.0 を使用。Docker のビルド・実行環境も Node.js 24 系です。pnpm install 後に pnpm dev で起動。
-開発時に OPENAI_API_KEY がなければ、神理の手引 10コマ目の固定サンプル2件を .data/demo.sqlite に保存する。
-本番データとは独立。デモを初期化する場合は停止してデモ用DBのみを退避する。
+Node.js 24.x と pnpm 12.29.0 を使用します。リポジトリ直下で `pnpm install` の後に `pnpm dev` を実行し、[開発画面](http://127.0.0.1:5173/) を開きます。ログイン画面は `/login` です。
+
+史料閲覧には、ローカルの PostgreSQL と認証の設定が必要です。リポジトリ直下の `.env` に `SISO_DATABASE_URL`（アプリ用ロール）、`SISO_AUTH_ORIGIN=http://127.0.0.1:5173`、32文字以上の `SISO_AUTH_SECRET` を設定してください。空のDBで起動する場合は、マイグレーションと権限を適用した上で `SISO_INITIAL_OWNER_USERNAME` と15文字以上の `SISO_INITIAL_OWNER_PASSWORD` も設定します。原典ファイルの保存・配信には `SISO_STORAGE_ROOT` を設定します。
 
 ## 第1期再設計の基盤PoC
 
@@ -10,7 +10,7 @@ Vue・Vite・Nitro の最小構成を Node.js 24.19.0 と pnpm 12.29.0 で検証
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm --filter @siso-den/web dev --host 127.0.0.1
+pnpm dev
 ```
 
 起動ログのURLを開き、「API 接続確認」に進むと、同一オリジンの `/api/health` にアクセスします。確認中のリクエストはボタン操作か画面離脱で取り消します。
@@ -39,7 +39,7 @@ Nitro の DB 疎通確認は、以下の設定でアプリを起動してから 
 
 ```powershell
 $env:SISO_POC_DATABASE_URL = 'postgresql://siso_poc_app:poc_app_local@127.0.0.1:55432/siso_poc'
-pnpm --filter @siso-den/web dev --host 127.0.0.1
+pnpm dev
 ```
 
 起動したポートに対して `curl.exe -i http://127.0.0.1:5173/api/health/db` を実行すると、接続できるときは `200`、DB に接続できないときは `503` が返ります。環境変数が未設定なら `404` です。
