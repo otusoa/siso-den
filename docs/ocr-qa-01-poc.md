@@ -14,10 +14,10 @@
 
 `prepare` は縦書き二段・ルビ・割注を含むページと横書きページを生成する。合成OCRの生XML相当とALTOは、対照用・異常注入用を分けて保存する。評価器には `review-1.png`・`review-2.png` と `request.json` だけを渡す。 `structure.json` の制御差分と標本定義には期待値が含まれるため、独立試行では見せない。出力は各領域ID、判定、画像上の根拠、任意の候補を含むJSON配列。判読不能は `unsure` とする。
 
-今回の[Codex画像照合の応答](ocr-qa-01-observation.json)は次のコマンドで採点できる。これは保存応答の再採点で、独立した再推論ではない。
+今回の[Codex画像照合の応答](ocr-qa-01-observation.json)は、試行時の v1 プロンプトを含む保存済み入力で再採点できる。以下のディレクトリは当初の試行で作成したもの。現行の `prepare` は[QA-03のv2プロンプト](ocr-qa-03.md)を出力する。
 
 ```powershell
-& .data/ocr-env/Scripts/python.exe lib/ocr_qa_poc.py score .data/ocr-qa-example --evaluator 'Codex session vision; exact model version unavailable' docs/ocr-qa-01-observation.json
+& .data/ocr-env/Scripts/python.exe lib/ocr_qa_poc.py score .data/ocr-qa-01-final --evaluator 'Codex session vision; exact model version unavailable' docs/ocr-qa-01-observation.json
 ```
 
 新たに独立した評価器で実行した場合は、応答を別名で保存して同じ `score` の位置引数に順番に指定する。入力ハッシュ、評価器、評価基準、応答ハッシュ、原典座標を持つ評価Artifactが試行別に作られ、2回目以降は判定の変わった領域が記録される。候補の文字列は校訂結果に反映されない。

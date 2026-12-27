@@ -1,0 +1,14 @@
+[
+  {"id":"P1-1","status":"clear","evidence":"青枠内の「山里に春が来る」はOCRと一致する。"},
+  {"id":"P1-2","status":"variant","evidence":"青枠内の2文字目は「邊」で、OCRは「辺」。","reading":"川邊の柳が揺れる"},
+  {"id":"P1-3","status":"clear","evidence":"青枠内の「朝の光が差し込む」はOCRと一致する。"},
+  {"id":"P1-4","status":"missing","evidence":"青枠内の「に」と「が」の間にある「雲」がOCRから抜けている。","reading":"東の空に雲が出る"},
+  {"id":"P1-5","status":"clear","evidence":"青枠内の「石段を静かに上る」はOCRと一致する。"},
+  {"id":"P1-6","status":"duplicate","evidence":"青枠内の「渡」は1回で、OCRでは「渡渡」と2回続く。","reading":"古い橋を渡った"},
+  {"id":"P2-1","status":"clear","evidence":"青枠内の「秋の庭に鳥が来る」はOCRと一致する。"},
+  {"id":"P2-2","status":"substitution","evidence":"青枠内の3文字目は「帆」で、OCRは「船」。","reading":"白い帆が見えた"},
+  {"id":"P2-3","status":"clear","evidence":"青枠内の「鐘の音が遠く響く」はOCRと一致する。"},
+  {"id":"P2-4","status":"missing","evidence":"青枠内の「から」と「を」の間にある「月」がOCRから抜けている。","reading":"窓から月を眺める"},
+  {"id":"P2-5","status":"clear","evidence":"青枠内の「道の先に茶屋がある」はOCRと一致する。"},
+  {"id":"P2-6","status":"duplicate","evidence":"青枠内の「映」は1回で、OCRでは「映映」と2回続く。","reading":"水面に星が映る"}
+]

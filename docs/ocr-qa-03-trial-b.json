@@ -1,0 +1,14 @@
+[
+  {"id":"P1-1","status":"clear","evidence":"青枠内は「山里に春が来る」。"},
+  {"id":"P1-2","status":"variant","evidence":"青枠内の「邊」がOCRでは「辺」。","reading":"川邊の柳が揺れる"},
+  {"id":"P1-3","status":"clear","evidence":"青枠内は「朝の光が差し込む」。"},
+  {"id":"P1-4","status":"missing","evidence":"青枠内では「に」と「が」の間に「雲」がある。","reading":"東の空に雲が出る"},
+  {"id":"P1-5","status":"clear","evidence":"青枠内は「石段を静かに上る」。"},
+  {"id":"P1-6","status":"duplicate","evidence":"青枠内の「渡」は1字で、OCRでは2字続く。","reading":"古い橋を渡った"},
+  {"id":"P2-1","status":"clear","evidence":"青枠内は「秋の庭に鳥が来る」。"},
+  {"id":"P2-2","status":"substitution","evidence":"青枠内の「帆」がOCRでは「船」。","reading":"白い帆が見えた"},
+  {"id":"P2-3","status":"clear","evidence":"青枠内は「鐘の音が遠く響く」。"},
+  {"id":"P2-4","status":"missing","evidence":"青枠内では「から」と「を」の間に「月」がある。","reading":"窓から月を眺める"},
+  {"id":"P2-5","status":"clear","evidence":"青枠内は「道の先に茶屋がある」。"},
+  {"id":"P2-6","status":"duplicate","evidence":"青枠内の「映」は1字で、OCRでは2字続く。","reading":"水面に星が映る"}
+]

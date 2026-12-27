@@ -5,7 +5,22 @@ import unittest
 from lxml import etree
 
 from ocr_alto import convert_bytes, schema_from_files
-from ocr_qa_poc import inspect_alto
+from ocr_qa_poc import inspect_alto, validate_decision
+
+
+class ResponseTest(unittest.TestCase):
+    def test_only_doubts_can_have_a_nonempty_reading(self):
+        regions = {"P1-1": {}}
+        base = {"id": "P1-1", "evidence": "画像の比較結果"}
+        for status in ("clear", "unsure", "annotation"):
+            with self.subTest(status=status):
+                self.assertEqual(validate_decision(dict(base, status=status), regions, {}), "P1-1")
+                if status in ("clear", "unsure"):
+                    with self.assertRaises(ValueError):
+                        validate_decision(dict(base, status=status, reading="本文"), regions, {})
+        self.assertEqual(validate_decision(dict(base, status="annotation", reading="本文"), regions, {}), "P1-1")
+        with self.assertRaises(ValueError):
+            validate_decision(dict(base, status="annotation", reading=" "), regions, {})
 
 
 class StructureTest(unittest.TestCase):
