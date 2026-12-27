@@ -3,6 +3,7 @@ import argparse
 from contextlib import closing
 from datetime import datetime, timezone
 import json
+import math
 from pathlib import Path
 import subprocess
 from uuid import UUID
@@ -47,6 +48,45 @@ def overlap_area(first, second):
     x, y, w, h = first
     px, py, pw, ph = second
     return max(0, min(x + w, px + pw) - max(x, px)) * max(0, min(y + h, py + ph) - max(y, py))
+
+
+def prepare_page(pdf_source, raw, alto, schema):
+    number = alto["page"]
+    if raw["page"] != number or number < 1:
+        raise ValueError("OCR成果のページが一致しません")
+    for item in (raw, alto):
+        if digest(item["xml"].encode()) != item["sha256"]:
+            raise ValueError("OCR成果のXMLハッシュが一致しません")
+    regenerated, _ = convert_bytes(raw["xml"].encode(), number, alto["vertical"], schema)
+    if regenerated != alto["xml"].encode():
+        raise ValueError("OCR生出力から既存ALTOを再現できません")
+    dimensions = (alto["width"], alto["height"])
+    lines = dict(inspect_alto(regenerated, number, dimensions, schema))
+    scale = alto["renderScale"]
+    with closing(pdfium.PdfDocument(pdf_source)) as pdf:
+        if number > len(pdf):
+            raise ValueError("原典に対象ページがありません")
+        with closing(pdf[number - 1]) as page:
+            size = page.get_size()
+            if not math.isclose(scale, min(300 / 72, 4000 / max(size)), rel_tol=1e-9):
+                raise ValueError("保存された倍率が製品OCRの描画条件と一致しません")
+            with closing(page.render(scale=scale)) as bitmap:
+                image = bitmap.to_pil().convert("RGB")
+            render = {"rotation": page.get_rotation(), "pageSizePoints": size, "effectiveDpi": scale * 72}
+    if image.size != dimensions:
+        raise ValueError("原典の再レンダリング寸法とALTOが一致しません")
+    return image, lines, render
+
+
+def crop_line(image, box, padding_x, padding_y):
+    x, y, w, h = box
+    if not (0 <= x < x + w <= image.width and 0 <= y < y + h <= image.height):
+        raise ValueError("評価対象が原典ページの範囲外です")
+    if min(padding_x, padding_y) < 0:
+        raise ValueError("余白は非負で指定してください")
+    origin = (max(0, x - padding_x), max(0, y - padding_y))
+    crop = (*origin, min(image.width, x + w + padding_x), min(image.height, y + h + padding_y))
+    return image.crop(crop), origin
 
 
 def display_crop(source, origin, target, display):
@@ -196,17 +236,8 @@ def main():
     if raw["page"] != args.page or alto["page"] != args.page:
         raise ValueError("許可対象ページと既存成果のページが一致しません")
     schema = schema_from_files(args.xsd / "alto-4-4.xsd", args.xsd / "xlink.xsd")
-    regenerated, _ = convert_bytes(raw["xml"].encode(), args.page, alto["vertical"], schema)
-    if digest(regenerated) != alto["sha256"]:
-        raise ValueError("OCR生出力から既存ALTOを再現できません")
     dimensions = (alto["width"], alto["height"])
-    lines = dict(inspect_alto(regenerated, args.page, dimensions, schema))
-    with closing(pdfium.PdfDocument(str(args.pdf))) as pdf:
-        with closing(pdf[args.page - 1]) as page:
-            with closing(page.render(scale=alto["renderScale"])) as bitmap:
-                image = bitmap.to_pil().convert("RGB")
-    if image.size != dimensions:
-        raise ValueError("原典の再レンダリング寸法とALTOが一致しません")
+    image, lines, _ = prepare_page(str(args.pdf), raw, alto, schema)
     if not args.lines:
         print(json.dumps({key: value["box"] for key, value in lines.items()}))
         return
@@ -232,9 +263,7 @@ def main():
     for line_id in args.lines:
         line = lines[line_id]
         x, y, w, h = line["box"]
-        origin = (max(0, x - args.padding_x), max(0, y - args.padding_y))
-        crop = (*origin, min(image.width, x + w + args.padding_x), min(image.height, y + h + args.padding_y))
-        preview = image.crop(crop)
+        preview, origin = crop_line(image, line["box"], args.padding_x, args.padding_y)
         target = targets.get(line_id, line["box"])
         region = {"id": line_id, "page": args.page, **line}
         if args.display:

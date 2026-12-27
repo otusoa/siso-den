@@ -5,6 +5,7 @@ import { Pool, type PoolClient } from 'pg'
 import { z } from 'zod'
 import { canCancelRun, canRequestOcr, type Actor } from '../../src/auth/auth.ts'
 import { budgets } from '../../src/db/schema.ts'
+import { openVerifiedOriginal } from '../../src/storage/originals.ts'
 import { authorizeReservedSend, outcomes, settle, type MockCallResult } from '../ai/pipeline.ts'
 import { readEvaluation, regionSchema } from './results.ts'
 
@@ -83,7 +84,7 @@ async function inputHashes(tx: PoolClient, input: Request) {
        and r.kind = 'ocr' and r.status = 'succeeded' and raw.kind = 'ocr_raw' and alto.kind = 'ocr_alto'
        and raw.body->>'inputOriginalFileId' = o.id::text and alto.body->>'inputOriginalFileId' = o.id::text
        and raw.body->>'inputSha256' = o.sha256 and alto.body->>'inputSha256' = o.sha256
-     for share of r, o, raw, alto`,
+     for share of r`,
     [input.ocrRunId, input.sourceId, input.inputVersion, input.originalFileId, input.rawId, input.altoId],
   )
   const match = rows[0]
@@ -97,20 +98,30 @@ async function inputHashes(tx: PoolClient, input: Request) {
   return { originalHash: match.original_hash, rawHash: hash(match.raw), altoHash: hash(match.alto) }
 }
 
-export function startEvaluation(pool: Pool, actorId: string, rawInput: Request) {
+export function startEvaluation(pool: Pool, actorId: string, rawInput: Request, storageRoot: string) {
   const input = requestSchema.parse(rawInput)
   if (new Set(input.regions.map(region => region.id)).size !== input.regions.length) throw new Error('duplicate_region')
   return transaction(pool, async tx => {
     const actor = await authorization(tx, input.sourceId, actorId)
     if (!actor || !canRequestOcr(actor, actor.visibility)) throw new Error('permission_denied')
-    const manifest: Manifest = { ...input, ...await inputHashes(tx, input), payloadHash: hash(payloadFor(input)) }
+    const hashes = await inputHashes(tx, input)
+    const { rows: [original] } = await tx.query<{ size: string }>(
+      'select size from siso.original_files where id = $1', [input.originalFileId],
+    )
+    const size = Number(original.size)
+    if (!Number.isSafeInteger(size) || size <= 0) throw new Error('invalid_original_size')
+    const verified = await openVerifiedOriginal(storageRoot, {
+      id: input.originalFileId, size, sha256: hashes.originalHash,
+    })
+    await verified.cancel()
+    const manifest: Manifest = { ...input, ...hashes, payloadHash: hash(payloadFor(input)) }
     const { rows: [run] } = await tx.query<{ id: string }>(
       `insert into siso.runs (kind, source_id, input_version, original_file_id, budget_id, created_by, result)
        values ('ocr_evaluate', $1, $2, $3, $4, $5, $6) returning id`,
       [input.sourceId, input.inputVersion, input.originalFileId, input.budgetId, actorId, JSON.stringify(manifest)],
     )
-    await tx.query("select graphile_worker.add_job($1, json_build_object('runId', $2::uuid), job_key := $2::text)",
-      [evaluationTask, run.id])
+    const { rows: [job] } = await tx.query('select siso.register_ocr_evaluation_job($1) as id', [run.id])
+    if (job.id === null) throw new Error('evaluation_job_not_registered')
     return run.id
   })
 }
@@ -207,10 +218,30 @@ export function createEvaluationTask(pool: Pool, mock: MockBoundary): Task {
         [run.id, provider, JSON.stringify({ manifest, rightsVersion: guard.permission }), mock.costCents],
       )
       await tx.query("update siso.runs set status = 'running' where id = $1", [run.id])
-      return { transferId: attempt.id, manifest, reconcile: false }
+      return { transferId: attempt.id, manifest, reconcile: false, rightsVersion: guard.permission }
     })
     if (!prepared) return
 
+    signal?.throwIfAborted()
+    if (!prepared.reconcile) {
+      const allowed = await transaction(pool, async tx => {
+        const run = await lockRun(tx, runId)
+        const actor = await authorization(tx, run.source_id, run.created_by)
+        if (run.status === 'running' && actor && canRequestOcr(actor, actor.visibility)) {
+          const rightsVersion = await mock.maySend({
+            provider: `${mock.id}@${mock.version}`, purpose: 'ocr_evaluate',
+            manifest: structuredClone(prepared.manifest), payload: payloadFor(prepared.manifest),
+          })
+          if (rightsVersion && rightsVersion === prepared.rightsVersion) return true
+        }
+        await tx.query("update siso.attempts set outcome = 'send_denied' where id = $1 and outcome = 'send_pending'",
+          [prepared.transferId])
+        await settle({ db: drizzle(tx) }, prepared.manifest.budgetId, mock.costCents, false, budgets)
+        if (run.status === 'running') await endRun(tx, run.id, 'failed', 'transfer_denied')
+        return false
+      })
+      if (!allowed) return
+    }
     signal?.throwIfAborted()
     const response = prepared.reconcile
       ? await mock.reconcile(prepared.transferId)

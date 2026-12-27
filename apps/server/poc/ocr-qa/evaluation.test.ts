@@ -6,6 +6,11 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { makeWorkerUtils, run, runOnce } from 'graphile-worker'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Pool } from 'pg'
+import { discardStagedOriginal, originalPath, publishOriginal, stageOriginal } from '../../src/storage/originals.ts'
 import { cancelEvaluation, createEvaluationTask, evaluationTask, isolatedPool, recordReview, startEvaluation } from './evaluation.ts'
 
 const url = process.env.SISO_QA06_DB_URL
@@ -28,14 +33,40 @@ const findings = [
   { regionId: 'invalid', state: 'evaluated', findings: [{ id: 'f5', kind: 'unreadable', evidence: '不明', candidates: ['字'] }] },
 ]
 
-test('OCR-QA-06 隔離DBとGraphile Worker', { skip: !url, timeout: 45000 }, async t => {
+test('OCR-QA-07 隔離DB・製品ストレージ・制限ロールとGraphile Worker', { skip: !url, timeout: 45000 }, async t => {
   const pool = isolatedPool(url!)
+  pool.on('error', error => t.diagnostic(error.message))
   t.after(() => pool.end())
+  const storageRoot = await mkdtemp(join(tmpdir(), 'siso-qa07-'))
+  t.after(() => rm(storageRoot, { recursive: true, force: true }))
   await migrate(drizzle(pool), { migrationsFolder: fileURLToPath(new URL('../../src/db/migrations', import.meta.url)) })
   const settings = { pgPool: pool, noHandleSignals: true, pollInterval: 50, concurrency: 2 }
   const workerUtils = await makeWorkerUtils(settings)
   t.after(() => workerUtils.release())
   await workerUtils.migrate()
+  await pool.query(`
+    do $$ begin
+      if not exists (select from pg_roles where rolname = 'siso_app') then
+        create role siso_app nologin;
+      end if;
+    end $$;
+    create or replace function siso.register_ocr_evaluation_job(run_id uuid)
+    returns bigint language sql strict security definer set search_path = pg_catalog, pg_temp as $$
+      select (graphile_worker.add_job('poc_ocr_evaluate', json_build_object('runId', run_id),
+        job_key := run_id::text)).id
+      from siso.runs where id = run_id and kind = 'ocr_evaluate' and status = 'pending';
+    $$;
+    revoke all on function siso.register_ocr_evaluation_job(uuid) from public;
+    grant execute on function siso.register_ocr_evaluation_job(uuid) to siso_app;
+  `)
+  await pool.query(await readFile(new URL('../../src/db/permissions.sql', import.meta.url), 'utf8'))
+  const app = new Pool({ connectionString: url, options: '-c role=siso_app' })
+  app.on('error', error => t.diagnostic(error.message))
+  t.after(() => app.end())
+  assert.deepEqual((await app.query(`select current_user as role,
+    has_schema_privilege(current_user, 'graphile_worker', 'USAGE') as queue_access,
+    has_column_privilege(current_user, 'siso.artifacts', 'body', 'UPDATE') as artifact_write
+  `)).rows[0], { role: 'siso_app', queue_access: false, artifact_write: false })
   const actorId = randomUUID()
   await pool.query(
     `insert into siso.auth_user (id, name, email, email_verified, created_at, updated_at, role)
@@ -48,13 +79,22 @@ test('OCR-QA-06 隔離DBとGraphile Worker', { skip: !url, timeout: 45000 }, asy
   await pool.query("insert into siso.source_revisions (source_id, version, body) values ($1, 1, 'original'), ($1, 2, 'next')",
     [sourceId])
 
+  const originals = new Map<number, Awaited<ReturnType<typeof stageOriginal>>>()
   async function fixture(inputVersion: number, seq: number) {
-    const originalFileId = randomUUID()
-    const hash = randomUUID().replaceAll('-', '').repeat(2)
-    await pool.query(
-      `insert into siso.original_files (id, source_id, version, filename, size, sha256, mime_type)
-       values ($1, $2, $3, 'fixture.png', 1, $4, 'image/png')`, [originalFileId, sourceId, inputVersion, hash],
-    )
+    let entry = originals.get(inputVersion)
+    if (!entry) {
+      const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ioAAAAASUVORK5CYII=', 'base64')
+      entry = await stageOriginal(storageRoot, bytes)
+      await publishOriginal(storageRoot, entry)
+      await discardStagedOriginal(storageRoot, entry)
+      await pool.query(
+        `insert into siso.original_files (id, source_id, version, filename, size, sha256, mime_type)
+         values ($1, $2, $3, 'fixture.png', $4, $5, 'image/png')`,
+        [entry.id, sourceId, inputVersion, entry.size, entry.sha256],
+      )
+      originals.set(inputVersion, entry)
+    }
+    const { id: originalFileId, sha256: hash } = entry
     const { rows: [ocr] } = await pool.query<{ id: string }>(
       `insert into siso.runs (kind, source_id, input_version, original_file_id, created_by, status)
        values ('ocr', $1, $2, $3, $4, 'succeeded') returning id`, [sourceId, inputVersion, originalFileId, actorId],
@@ -79,7 +119,7 @@ test('OCR-QA-06 隔離DBとGraphile Worker', { skip: !url, timeout: 45000 }, asy
   const counts = async (id: string) => (await pool.query(
     'select reserved_cents, used_cents from siso.budgets where id = $1', [id],
   )).rows[0]
-  const start = (budgetId: string, subset = regions) => startEvaluation(pool, actorId, { ...fixed, budgetId, regions: subset })
+  const start = (budgetId: string, subset = regions) => startEvaluation(app, actorId, { ...fixed, budgetId, regions: subset }, storageRoot)
   const status = async (id: string) => (await pool.query(
     'select status, result from siso.runs where id = $1', [id],
   )).rows[0]
@@ -104,7 +144,7 @@ test('OCR-QA-06 隔離DBとGraphile Worker', { skip: !url, timeout: 45000 }, asy
     reconcile: async () => ({ unknown: true }),
     ...overrides,
   })
-  const work = (mock = options()) => runOnce({ ...settings, taskList: { [evaluationTask]: createEvaluationTask(pool, mock) } })
+  const work = (mock = options()) => runOnce({ ...settings, taskList: { [evaluationTask]: createEvaluationTask(app, mock) } })
   async function retry(id: string) {
     const { rows: [job] } = await pool.query<{ id: string }>('select id from graphile_worker.jobs where key = $1', [id])
     assert.ok(job)
@@ -115,13 +155,32 @@ test('OCR-QA-06 隔離DBとGraphile Worker', { skip: !url, timeout: 45000 }, asy
   await t.test('異なる史料・版・OCR Runの混在拒否', async () => {
     const budgetId = await budget()
     const req = { ...fixed, budgetId, regions }
-    await assert.rejects(startEvaluation(pool, actorId, { ...req, sourceId: await source() }), /invalid_ocr_input/)
-    await assert.rejects(startEvaluation(pool, actorId, { ...req, inputVersion: 2, originalFileId: next.originalFileId }), /invalid_ocr_input/)
-    await assert.rejects(startEvaluation(pool, actorId, { ...req, altoId: otherRun.altoId }), /invalid_ocr_input/)
+    await assert.rejects(startEvaluation(app, actorId, { ...req, sourceId: await source() }, storageRoot), /invalid_ocr_input/)
+    await assert.rejects(startEvaluation(app, actorId, { ...req, inputVersion: 2, originalFileId: next.originalFileId }, storageRoot), /invalid_ocr_input/)
+    await assert.rejects(startEvaluation(app, actorId, { ...req, altoId: otherRun.altoId }, storageRoot), /invalid_ocr_input/)
+    await assert.rejects(startEvaluation(app, actorId, req, join(storageRoot, 'missing')), { code: 'ENOENT' })
+    assert.equal((await app.query('select count(*)::int as total from siso.runs where budget_id = $1', [budgetId])).rows[0].total, 0)
+  })
+
+  await t.test('送信前記録のコミット後に許諾が失効した場合は送信しない', async () => {
+    const budgetId = await budget()
+    const id = await start(budgetId)
+    let checks = 0
+    let sends = 0
+    await work(options({
+      maySend: async () => ++checks === 1 ? 'synthetic-rights-v1' : false,
+      call: async () => { sends++; return { unknown: true } },
+    }))
+    assert.equal(checks, 2)
+    assert.equal(sends, 0)
+    assert.deepEqual(await status(id), { status: 'failed', result: 'transfer_denied' })
+    assert.deepEqual(await counts(budgetId), { reserved_cents: 0, used_cents: 0 })
+    assert.deepEqual(await results(id), [])
   })
 
   await t.test('版固定、全状態、部分疑義と保留、IVS、1領域再評価、確認追記', async () => {
     const ocrBefore = await results(fixed.ocrRunId)
+    const originalBefore = await readFile(originalPath(storageRoot, fixed.originalFileId))
     const budgetId = await budget()
     const id = await start(budgetId)
     await pool.query('update siso.sources set current_version = 2 where id = $1', [sourceId])
@@ -131,6 +190,8 @@ test('OCR-QA-06 隔離DBとGraphile Worker', { skip: !url, timeout: 45000 }, asy
     assert.equal(first.adopted, false)
     assert.equal(first.body.manifest.inputVersion, 1)
     assert.match(first.body.manifest.altoHash, /^[0-9a-f]{64}$/)
+    assert.equal(first.body.manifest.originalHash, createHash('sha256').update(originalBefore).digest('hex'))
+    assert.deepEqual(await readFile(originalPath(storageRoot, fixed.originalFileId)), originalBefore)
     assert.deepEqual(first.body.regions.map((row: { state: string }) => row.state),
       ['evaluated', 'evaluated', 'evaluated', 'not_run', 'invalid_response'])
     assert.deepEqual(first.body.regions.slice(0, 3), findings.slice(0, 3))
@@ -141,14 +202,14 @@ test('OCR-QA-06 隔離DBとGraphile Worker', { skip: !url, timeout: 45000 }, asy
     assert.notEqual(id, secondId)
     assert.deepEqual((await results(secondId))[0].body.regions, findings.slice(0, 1))
     const review = { regionId: 'line', findingId: 'f1', evidence: '原典を確認', judgment: 'held' as const }
-    const reviewId = await recordReview(pool, actorId, first.id, review)
-    const newReview = await recordReview(pool, actorId, first.id, { ...review, judgment: 'confirmed' })
+    const reviewId = await recordReview(app, actorId, first.id, review)
+    const newReview = await recordReview(app, actorId, first.id, { ...review, judgment: 'confirmed' })
     const { rows } = await pool.query(
       'select * from siso.artifacts where id in ($1, $2) order by seq', [reviewId, newReview],
     )
     assert.deepEqual(rows.map(row => row.body.judgment), ['held', 'confirmed'])
     assert.ok(rows.every(row => row.created_at && row.parent_artifact_id === first.id && row.edited_by === actorId && !row.run_id))
-    await assert.rejects(recordReview(pool, actorId, first.id, { ...review, findingId: 'absent' }), /finding_not_found/)
+    await assert.rejects(recordReview(app, actorId, first.id, { ...review, findingId: 'absent' }), /finding_not_found/)
     assert.deepEqual(await results(id), [first])
     assert.deepEqual(await results(fixed.ocrRunId), ocrBefore)
     assert.equal((await pool.query('select current_version from siso.sources where id = $1', [sourceId])).rows[0].current_version, 2)
@@ -209,14 +270,14 @@ test('OCR-QA-06 隔離DBとGraphile Worker', { skip: !url, timeout: 45000 }, asy
 
     const cancelled = await start(await budget())
     await work(options({ call: async (...args: Parameters<typeof allowed.call>) => {
-      assert.equal(await cancelEvaluation(pool, cancelled, actorId), true)
+      assert.equal(await cancelEvaluation(app, cancelled, actorId), true)
       return allowed.call(...args)
     } }))
     assert.equal((await status(cancelled)).status, 'cancelled')
     assert.deepEqual(await results(cancelled), [])
     const completed = await start(await budget())
     await work()
-    assert.equal(await cancelEvaluation(pool, completed, actorId), false)
+    assert.equal(await cancelEvaluation(app, completed, actorId), false)
     assert.equal((await results(completed)).length, 1)
   })
 
@@ -226,7 +287,7 @@ test('OCR-QA-06 隔離DBとGraphile Worker', { skip: !url, timeout: 45000 }, asy
     let notify!: (transferId: string) => void
     const entered = new Promise<string>(resolve => { notify = resolve })
     const worker = await run({ ...settings, gracefulShutdownAbortTimeout: 100, taskList: {
-      [evaluationTask]: createEvaluationTask(pool, options({
+      [evaluationTask]: createEvaluationTask(app, options({
         call: async (_payload: string, transferId: string, signal: AbortSignal) => {
           notify(transferId)
           await delay(10000, undefined, { signal })

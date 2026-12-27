@@ -72,6 +72,19 @@ tasks:
       - { id: AI-I, reason: 予算予約と照合・精算の条件。 }
       - { id: DB-H, reason: 永続キューと再試行。 }
     conditionalDocuments: []
+  - id: OCR-QA-07
+    title: OCR品質評価の原典・ALTOと製品実行経路の接続検証
+    requiredDocuments:
+      - { id: AI-GUIDE, reason: 検証範囲と設計の承認条件。 }
+      - { id: INT, reason: RunとJobの責務分離。 }
+      - { id: OCR, reason: 原典とALTOの座標・不変性。 }
+      - { id: DB, reason: 固定版と成果の保存。 }
+      - { id: DB-H, reason: 制限ロールとジョブの再試行。 }
+      - { id: AUTH, reason: 史料の閲覧と実行時の再認可。 }
+      - { id: AI-G, reason: 入力版固定と確認の来歴。 }
+      - { id: AI-H, reason: 外部送信と送信前記録の条件。 }
+      - { id: AI-I, reason: 予算予約と照合・精算の条件。 }
+    conditionalDocuments: []
   - id: INT-T09
     title: AI成果の版固定・旧成果保持・結果不明の照合
     requiredDocuments:

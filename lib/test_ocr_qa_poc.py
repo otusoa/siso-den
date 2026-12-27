@@ -1,13 +1,16 @@
 """合成PoCの座標・読み順検査を、破損したALTOで確認する。"""
 from pathlib import Path
+from contextlib import closing
+from io import BytesIO
 import unittest
 
 from lxml import etree
+import pypdfium2 as pdfium
 
 from ocr_alto import convert_bytes, schema_from_files
-from ocr_qa_poc import QA04_SAMPLES, inspect_alto, validate_decision
+from ocr_qa_poc import QA04_SAMPLES, digest, inspect_alto, validate_decision
 from PIL import Image
-from ocr_qa_real_sample import display_crop, overlap_area
+from ocr_qa_real_sample import crop_line, display_crop, overlap_area, prepare_page
 
 
 class CropGeometryTest(unittest.TestCase):
@@ -78,6 +81,42 @@ class StructureTest(unittest.TestCase):
             inspect_alto(self.alto.replace(b'VPOS="10"', b'VPOS="50"'), 1, (100, 120), self.schema)
         with self.assertRaisesRegex(ValueError, "ページ番号"):
             inspect_alto(self.alto, 2, (100, 120), self.schema)
+
+    def test_pdf_alto_crop_roundtrip(self):
+        png = Image.new("RGB", (72, 144), "white")
+        png.paste("black", (0, 0, 24, 48))
+        source = BytesIO()
+        png.save(source, format="PDF", resolution=72)
+        for rotation, width, height in ((0, 300, 600), (90, 600, 300)):
+            with self.subTest(rotation=rotation):
+                rotated = BytesIO()
+                with closing(pdfium.PdfDocument(source.getvalue())) as pdf:
+                    with closing(pdf[0]) as page:
+                        page.set_rotation(rotation)
+                    pdf.save(rotated)
+                raw_xml = (f'<OCRDATASET><PAGE WIDTH="{width}" HEIGHT="{height}">'
+                           '<LINE X="5" Y="7" WIDTH="25" HEIGHT="40" ORDER="1" STRING="舊葛\U000e0100字"/>'
+                           '</PAGE></OCRDATASET>').encode()
+                alto_xml, _ = convert_bytes(raw_xml, 1, rotation == 0, self.schema)
+                raw = {"page": 1, "xml": raw_xml.decode(), "sha256": digest(raw_xml)}
+                alto = {"page": 1, "xml": alto_xml.decode(), "sha256": digest(alto_xml), "width": width,
+                        "height": height, "vertical": rotation == 0, "renderScale": 300 / 72}
+                image, lines, render = prepare_page(rotated.getvalue(), raw, alto, self.schema)
+                self.assertEqual((render["rotation"], render["effectiveDpi"]), (rotation, 300))
+                self.assertEqual(image.size, (width, height))
+                box = lines["line_1"]["box"]
+                self.assertEqual(lines["line_1"]["ocr"], "舊葛\U000e0100字")
+                crop, (ox, oy) = crop_line(image, box, 3, 4)
+                x, y, w, h = box
+                local = (x - ox, y - oy, x - ox + w, y - oy + h)
+                self.assertEqual((local[0] + ox, local[1] + oy), (x, y))
+                self.assertEqual(crop.crop(local).tobytes(), image.crop((x, y, x + w, y + h)).tobytes())
+                with self.assertRaisesRegex(ValueError, "範囲外"):
+                    crop_line(image, (width - 1, 0, 2, 1), 0, 0)
+                with self.assertRaisesRegex(ValueError, "倍率"):
+                    prepare_page(rotated.getvalue(), raw, dict(alto, renderScale=1), self.schema)
+                with self.assertRaisesRegex(ValueError, "ハッシュ"):
+                    prepare_page(rotated.getvalue(), dict(raw, xml=raw["xml"] + " "), alto, self.schema)
 
     def test_reading_order(self):
         broken = self.alto.replace(b'REF="line_1"', b'REF="line_missing"')
