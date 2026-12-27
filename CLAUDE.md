@@ -1,5 +1,7 @@
 # Project: 思想往来 (siso-den)
 
+Before resuming Phase 1 OCR, read [the current handoff](docs/ai-context/handoff-phase1-ocr.md). Use it to confirm implementation and test status because the architecture overview below includes historical context.
+
 ## 1. Project Overview
 
 siso-den is an AI-assisted historical document research and reading platform focused on Shinto-related historical sources.

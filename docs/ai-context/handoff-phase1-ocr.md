@@ -1,0 +1,45 @@
+# 第1期再設計・OCRの引き継ぎ
+
+対象は `refactor/siso-den` の `e845ab0`（実OCRとWorker停止の結合検証）時点。機能1〜3の製品APIと最小閲覧画面を実装済み。機能4のOCRは `INT-T07` と `QUEUE-09` のPoCまで進み、製品RunとWorkerの接続は未実装。
+
+## 再開時に読むもの
+
+1. [AGENTS.md](../../AGENTS.md)、[AI Contextの使い方](README.md)、[Outlineの状況把握マニュアル](https://outline-wiki.pitamai.com/doc/ai1-PNe7gShRWP)。
+2. [ロードマップ](../roadmap-phase1-redesign.md) §3〜4、[垂直スライス詳細設計](../design/vertical-slice-detailed-design.md) §1.3、§2、§3.4、§4、§5。
+3. [Phase 1 基盤PoC](../phase-1-poc.md) の `INT-T07`、`QUEUE-09`、製品APIへの昇格記録。ロードマップ §8 の現在地は旧スナップショット。
+
+```sh
+git status --short --branch
+git log -5 --oneline
+pnpm context:validate
+pnpm context:status
+```
+
+`INT-T07` のManifestがなければ `pnpm context:prepare INT-T07` を実行し、`pnpm context:sync` で必須Wiki原典を取得する。参照の優先順と鮮度はManifestで確認する。Outlineを設計の正本とし、INT-Cの追加研究A案と、技術の正式採用・PoCの状態を区別する。
+
+詳細設計 §1〜5 と製品機能主導方針は、今回の作業中に利用者がチャットで明示承認した。Wiki起案への承認記入や、PoC総合ガイドの進行図の変更は行っていない。製品実装に関わる既存記述の不一致は、利用者に確認して解消する。
+
+## 実装と検証の到達点
+
+| 範囲 | 到達点 | 残り |
+| --- | --- | --- |
+| 機能1・2 | オーナー限定の史料登録・原典保存を実装。初期版と同時登録、重複時の一時ファイル削除、DB挿入失敗時の孤立ファイル防止をHTTPで確認 | 本番運用やバックアップの全条件は未検証 |
+| 機能3 | ロール別の一覧、版固定の本文、認可付き原典ストリーム、独立したログイン画面を実装。ローカル開発DBとEdgeで実ログインから本文表示まで確認 | 原典画像を画面から開く導線は未実装 |
+| INT-T07 | 許可済みPDFの16ページ目で、NDLOCR-Lite 2.0.0のCUDA実行、座標復元、目視採字356文字のCER、ALTO 4.4への行単位変換を確認 | 実史料1ページの予備値。独立校合、ルビと親文字の対応、割注内の論理順、外部ビューア、正式採用判定は未完 |
+| QUEUE-09 | 合成Pythonで子孫停止・出力上限を5件検証。Linux・隔離PostgreSQL上で実NDLOCR-Lite CPUとGraphile Workerの結合テスト1件が通過。初回推論後の待機中に `stop()` を起こし、PIDと一時出力の消滅、Runの `cancelled`、成果未登録を確認 | 実推論呼び出し中の中断、Windows、製品Workerでの停止、強制終了後の再開は未検証 |
+
+PoCの入口は [OCR座標・CER](../../lib/test_ocr_coordinates.py)、[ALTO](../../lib/test_ocr_alto.py)、[子プロセス停止](../../apps/server/poc/jobs/ocr-subprocess.test.ts)、[実OCRとWorkerの結合](../../apps/server/poc/jobs/ocr-worker.test.ts)。最後の結合試験は `e845ab0` で記録済み。再現にはLinux、検証専用の空DB `siso_queue09_poc`、CPU版NDLOCR-Liteとv2モデルが必要。PoCコードと検証データの扱いは[PoC記録](../phase-1-poc.md)を参照。
+
+## 次の実装前に確定すること
+
+1. **OCRの起点**。詳細設計 §3.4 には研究者・オーナーによる `POST /api/sources/:id/runs`、§4 には原典確定時の自動登録がある。初回OCRと再実行をどう扱うか、Runを作るタイミングを確定する。
+2. **入力と成果の契約**。Runは入力版を固定する。版に原典が複数ある場合の入力の範囲、原典参照、NDLOCRの生出力とALTO候補の保存方法を確定する。既存の `lib/ocr.py` の保存結果はページ番号と本文のみ。座標を保持する製品経路には生出力が必要。
+3. **認可・原子性・取消**。Jobのペイロードは `{ runId }` のみ。実行前と成果確定前に主体の権限を再評価し、Run作成とJob登録を同一トランザクションにする。停止時のRun状態と成果未確定を検証する。既存の確定本文は人間による採用（機能5）で更新する。
+
+この3点の既存決定をOutlineとコードで照合し、未決定の起点や成果契約が残れば実装前に利用者へ確認する。実史料の検証許可は、今回指定されたPDFのローカルOCRに対して得ている。外部AI送信や課金は別途確認する。
+
+## 同じPCでの環境
+
+- リポジトリ直下の `pnpm dev` でVue SPAとNitroが同時起動する。引き継ぎ準備時は `127.0.0.1:5173` に開発サーバーがあり、製品開発DBのComposeも稼働中だった。二重起動のViteロックを回避するため、既存プロセスを先に確認する。
+- ローカル開発用の `.env`、オーナー、確認用の合成史料1件は同じ環境にある。移行先では[README](../../README.md)に従って設定する。資格情報の値、OCR生出力、DB、キャッシュは共有文書やGitへ追加しない。
+- 同じチェックアウトでは `.data/ai-context/INT-T07-review.json` と目視採字の `.data/ai-context/INT-T07-page16-body.txt` を参照できる。これらはGit管理外。別PCではWikiを取り直し、正解データや許可済みPDFが必要な場合は利用者に確認する。

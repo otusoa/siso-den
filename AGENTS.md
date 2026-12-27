@@ -6,6 +6,8 @@
 
 ## Codexの作業引き継ぎ
 
+現在の引き継ぎ先は [第1期再設計・OCRの引き継ぎ](docs/ai-context/handoff-phase1-ocr.md)。
+
 登録済みPoCの開始時は `pnpm context:prepare <PoC ID>` を実行し、Manifestの優先順でWikiを確認する。再開時は `pnpm context:status` で進捗とキャッシュの確認日時を読む。終了時は実際の参照と検証結果を `pnpm context:save <進捗JSON>` で保存する。形式と同期方法は [AI Contextの使い方](docs/ai-context/README.md) を参照する。
 
 本プロジェクトの設計の正本はOutline Wikiで管理する。
