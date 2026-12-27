@@ -19,7 +19,7 @@ decisions:
     supersedes: []
     statement: T04全体の正式判定は保留。既存記録の一部確認済み条件と未完条件を分けて扱う。
     sourceDocument: POC-GUIDE
-    rationale: 自動ロック期限切れ、死活判定、実SIGTERM、未完了Run復元などが未確認。
+    rationale: 自動ロック期限切れ、運用時の死活判定、実行取消、子プロセス停止と出力制限、本番Workerビルドが未確認。実SIGTERMは再現試験で確認済み。未完了Run復元は履歴に実施記録があるが再現手順と結果の保存がない。
   - id: INT-C-INITIAL-F
     status: superseded
     verificationStatus: not_started

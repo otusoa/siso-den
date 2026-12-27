@@ -52,7 +52,8 @@ test('Kysely 経由の認証スキーマを更新しても既存アカウント�
   const auth = betterAuth(upgraded)
   const existing = await auth.api.signInEmail({ body: { email: 'old@siso-den.invalid', password } })
   assert.equal(existing.user.id, oldUser.user.id)
-  await auth.api.signUpEmail({ body: { name: '新規', email: 'new@siso-den.invalid', username: 'new_poc', password } })
+  // Username プラグインの型推論が body に username を含めないため、実行時検証を優先してキャストする
+  await auth.api.signUpEmail({ body: { name: '新規', email: 'new@siso-den.invalid', username: 'new_poc', password } as never })
   const signedIn = await auth.api.signInUsername({ body: { username: 'new_poc', password } })
   assert.ok(signedIn.token)
   const repeated = await getMigrations(upgraded)

@@ -44,3 +44,13 @@ tasks:
       - { id: POC-GUIDE, reason: INT-T06の統合PoC参照文書。 }
       - { id: AUTH, reason: AUTH-A〜Hの認証・招待・認可条件。 }
     conditionalDocuments: []
+  - id: INT-T08
+    title: AIパイプラインのフォールバック・来歴・予算再判定
+    requiredDocuments:
+      - { id: POC-GUIDE, reason: T08の統合PoC実行要件と証拠要件。 }
+      - { id: AI-D, reason: モデル選定とフォールバック条件。 }
+      - { id: AI-G, reason: 研究来歴の保持と試行別記録の条件。 }
+      - { id: AI-H, reason: 外部送信・再送信の制御条件。 }
+      - { id: AI-I, reason: 費用・予算の再判定条件。 }
+    conditionalDocuments: []
+

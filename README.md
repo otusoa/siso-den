@@ -44,6 +44,12 @@ pnpm --filter @siso-den/web dev --host 127.0.0.1
 
 起動したポートに対して `curl.exe -i http://127.0.0.1:5173/api/health/db` を実行すると、接続できるときは `200`、DB に接続できないときは `503` が返ります。環境変数が未設定なら `404` です。
 
+Kysely 0.29.10 との比較は `constraints.test.ts` と同じ検証用DBで実行します。
+
+```powershell
+node --test --test-timeout=60000 apps/server/poc/db/kysely.test.ts
+```
+
 PGroonga と pgvector の共存は別の DB で検証します。
 
 ```powershell
@@ -80,6 +86,8 @@ node --test --test-timeout=25000 apps/server/poc/jobs/recovery.test.ts
 
 Graphile Worker 0.18.1 の既定設定では、通常停止とタスク完了が重なったときに、成果が保存されても Job のロックが残りました。通常停止のテストでは `completeJobBatchDelay: 0` を指定し、停止後に Job が取り除かれることを確認します。この値は PoC で検証した設定です。
 
+実 SIGTERM の再現には Linux 専用の `apps/server/poc/jobs/sigterm-worker.ts` を使います。PostgreSQL が稼働する Linux 環境で `SISO_POC_SIGTERM_DB_URL` に `siso_poc_migrator` の接続URLを設定し、`apps/server` で `node --experimental-strip-types poc/jobs/sigterm-worker.ts` を実行します。Graphile Worker 0.18.1 は停止完了後に自己へ SIGTERM を再送して終了コード143で終わるため、成功の確認は実行中 Task の完了ログと `graphile_worker_t04_signal._private_jobs` の残存0のDB照合で行います。
+
 自動でロックが期限切れになるまでの待機、実環境での Worker 死活判定、外部処理の取消と送信結果不明時の扱いは、この PoC の検証範囲外です。
 
 ### INT-T05 原典保存とバックアップ復元
@@ -93,7 +101,17 @@ docker compose -f compose.poc.yaml exec -T postgres psql -v ON_ERROR_STOP=1 -U s
 node --test --test-timeout=45000 apps/server/poc/storage/storage.test.ts
 ```
 
-照合では一時ファイル、孤立ファイル、欠損、破損を区別します。復元試験では外部からの書き込みがない状態で `pg_dump` と原典ファイルを退避し、同じ PostgreSQL インスタンス内の空DBと、新しい保存先へ復元します。DB ロールは Compose で用意した検証用ロールを再利用します。稼働中の書き込みとの調整、別インスタンスへの移行、認可付きファイル配信は後続検証です。
+照合では一時ファイル、孤立ファイル、欠損、破損を区別します。復元試験では外部からの書き込みがない状態で `pg_dump` と原典ファイルを退避し、同じ PostgreSQL インスタンス内の空DBと、新しい保存先へ復元します。DB ロールは Compose で用意した検証用ロールを再利用します。`SISO_POC_RESTORE_SEPARATE=1` を設定した場合のみ、別の PostgreSQL インスタンスへの復元を試験します。稼働中の書き込みとの整合、オンラインバックアップの整合は後続検証です。
+
+ロール定義（パスワード除く）と検索拡張込みの復元は、extensions プロファイルの別インスタンス 2台で検証します。
+
+```powershell
+docker compose -f compose.poc.yaml --profile extensions --profile extensions-restore up -d --build --wait
+node --test --test-timeout=120000 apps/server/poc/storage/extension-restore.test.ts
+docker compose -f compose.poc.yaml --profile extensions --profile extensions-restore stop
+```
+
+復元試験は `pg_dumpall --roles-only --no-role-passwords` で検証用ロールを、`pg_dump -Fc` と `pg_restore --single-transaction` で拡張・インデックス・ACL を別インスタンスへ復元し、PGroonga の全文検索と pgvector の距離計算が復元先で動作することを照合します。
 
 ### INT-T06 認証・招待・認可
 
@@ -101,12 +119,27 @@ INT-T02 の起動、マイグレーション、権限設定を済ませた検証
 
 ```powershell
 node --test --test-timeout=25000 apps/server/poc/auth/auth.test.ts
+node --test --test-timeout=60000 apps/server/poc/auth/service-credential.test.ts
 docker build --tag siso-den-phase1-poc:local .
 ```
+
+`service-credential.test.ts` は、検証用 DB ロールへの最小権限付与、旧パスワードでの接続拒否、`ALTER ROLE` による資格情報の更新を確認します。
 
 Nitro の認証 PoC は `SISO_POC_DATABASE_URL`、`SISO_POC_AUTH_ORIGIN`、`SISO_POC_AUTH_SECRET` を設定したときに有効になります。空DBからの初期化では `SISO_POC_INITIAL_OWNER_USERNAME` と `SISO_POC_INITIAL_OWNER_PASSWORD` も指定します。
 
 合格条件ごとの判定と残作業は [Phase 1 基盤 PoC 記録](docs/phase-1-poc.md) に記載します。
+
+### INT-T08 AIパイプラインのフォールバック・来歴・予算再判定
+
+INT-T02 の検証用DBを起動し、`0007_ai_pipeline` を含むマイグレーションを適用してから実行します。実APIは使わず、モック Provider で障害と送信条件を再現します。
+
+```powershell
+docker compose -f compose.poc.yaml up -d --wait postgres
+pnpm --filter @siso-den/server exec drizzle-kit migrate --config=drizzle.poc.config.ts
+node --test --test-timeout=30000 apps/server/poc/ai/pipeline.test.ts
+```
+
+パイプラインは承認済み候補の順に試行し、各送信の直前に予算の原子予約と送信条件の再評価を行います。一時障害時は次の承認済み候補へ切り替え、未承認候補は呼びません。予算・送信条件のどちらかが拒否されれば Run は保留になり、外部送信は発生しません。試行ごとに Provider・結果・使用量・費用を `ai_poc_attempt` に記録します。
 
 ## 自動掲載
 
