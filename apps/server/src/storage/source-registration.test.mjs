@@ -2,12 +2,10 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
-import { request as httpRequest } from 'node:http'
 import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Readable } from 'node:stream'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
@@ -147,28 +145,6 @@ test('隔離DBで史料登録・原典PDF・プレビュー・手動OCRを検証
   assert.equal((await upload(Buffer.from('%PDF-1.7\nstartxref\n0\n%%EOF\n'))).status, 422)
   assert.equal((await upload(pdf.subarray(0, -8))).status, 422)
   assert.equal((await upload(Buffer.alloc(1024 * 1024 + 1))).status, 413)
-  const oversized = await new Promise((resolve, reject) => {
-    const req = httpRequest(origin + endpoint, {
-      method: 'POST',
-      headers: { origin, cookie: owner.cookie, 'content-type': 'multipart/form-data; boundary=oversized' },
-    }, response => {
-      response.resume()
-      resolve(response.statusCode)
-      body.destroy()
-      req.end()
-    })
-    const body = Readable.from((function* () {
-      yield '--oversized\r\nContent-Disposition: form-data; name="file"; filename="big.pdf"\r\nContent-Type: application/pdf\r\n\r\n'
-      const chunk = Buffer.alloc(1024 * 1024, 32)
-      yield chunk
-      yield chunk
-      yield '\r\n--oversized--\r\n'
-    })())
-    req.on('error', reject)
-    req.setTimeout(20_000, () => req.destroy(new Error('サイズ上限の応答がありません')))
-    body.pipe(req)
-  })
-  assert.equal(oversized, 413, log)
   const incomplete = await request(endpoint, {
     method: 'POST', headers: { 'content-type': 'multipart/form-data; boundary=interrupted' },
     body: '--interrupted\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.4\n',

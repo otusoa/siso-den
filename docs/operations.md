@@ -43,6 +43,8 @@ docker run --rm --name siso-den-web --env-file <本番Web設定ファイル> -p 
 - 登録画面は同じ再試行キーで史料の二重作成を防ぎ、同じPDFの再送で重複を受け取った場合は詳細に進みます。再試行キーは画面を開いている間保持します。画面を閉じた後は史料一覧で登録結果を確認し、登録済みの史料には詳細画面の「原典PDFを追加」を使います。
 - DBロールバック時は公開済みファイルを照合して補償削除します。DBに再接続できず確定結果が不明な場合やプロセスが強制終了した場合は、原典の削除前に `siso.original_files` のUUIDとストレージを照合してください。稼働中のアップロードと取り違えないよう、照合は書き込みを止めた状態で行います。
 - 検証は空の専用PostgreSQLと合成PDFを使います。メジャーなブラウザのうち既定はEdgeです。`SISO_REGISTRATION_TEST_DB_URL` に `siso_registration_test` で始まる空のDBを指定し、`node --test apps/server/src/storage/source-registration.test.mjs` を実行します。
+- Vite開発サーバー経由で `Content-Length` なしの上限超過ストリームを送ると、開発環境の中継プロキシで413ではなく500が断続的に返る問題がありました。原因・実測・セキュリティ影響は[原典PDFアップロードの413/500問題 原因調査記録](original-upload-413-investigation.md)を参照してください。このケースはVite開発プロキシを通さない直接起動の本番 `node-server` に対して検証します。`pnpm --filter @siso-den/web build` の後、`SISO_SIZE_LIMIT_TEST_DB_URL` に `siso_size_limit_test` で始まる空のDBを指定し、`node --test apps/server/src/storage/source-size-limit.test.mjs` を実行してください（このテストはソースコードのビルドを自動では行いません）。
+- 前段にCaddy（v2.11.9、`request_body.max_size` 未設定の標準 `reverse_proxy`）を置いた場合の実測では、`Content-Length` なしの超過ストリームに対し約半数が413ではなく502（約6秒待機、ログに `connection reset by peer`）となりました（`Content-Length` 付きの5回はすべて413で、DB登録は0件のまま）。Caddyを使う構成では、前段のサイズ上限設定（`max_size` 等。chunkedに対する拒否挙動は要別途検証）を本番適用前に確認してください。詳細は[原因調査記録](original-upload-413-investigation.md)を参照。
 
 ホスト起動では `pnpm --filter @siso-den/web build` の後、環境変数を起動環境に渡して `pnpm --filter @siso-den/web start` を実行します。ルートの `pnpm build` / `pnpm start` は旧Nuxt試作品用です。このガイドの内容はDockerfileとパッケージ設定に基づく手順です。本番ホストでのデプロイは未確認です。
 
