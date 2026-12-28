@@ -5,7 +5,7 @@ import { Pool } from 'pg'
 import { getOcrConfig } from '../ocr/config.ts'
 import { createOcrTask } from './ocr-task.ts'
 import { createEvaluationTask } from './evaluation-task.ts'
-import { createLocalEvaluationMock } from './evaluation-mock.ts'
+import { createLocalEvaluationMock, isLocalEvaluationMockEnabled } from './evaluation-mock.ts'
 
 // 製品 OCR Worker の起動エントリ。
 // 実行方法: node --env-file-if-exists=.env apps/server/src/worker/index.ts
@@ -36,6 +36,17 @@ if (process.env.SISO_WORKER_APPLY_MIGRATIONS !== 'false') {
   const sqlPath = fileURLToPath(new URL('../db/register-ocr-job.sql', import.meta.url))
   const sql = await readFile(sqlPath, 'utf8')
   await taskPool.query(sql)
+}
+
+// C1の製品Workerでは評価の実行系をローカルモック固定とし、SISO_EVALUATION_PROVIDER 等の実Provider設定は読まない。
+// モック無効時も OCR Task のため Worker 自体は起動し、評価 Run だけを送信直前に拒否する（外部フォールバックなし）。
+if (isLocalEvaluationMockEnabled()) {
+  console.log('評価Worker: ローカルモック固定で起動します（SISO_EVALUATION_MOCK_ENABLED=true、外部Provider通信なし）')
+} else {
+  console.warn(
+    '評価Worker: SISO_EVALUATION_MOCK_ENABLED=true が未設定のため、評価Runは送信直前に transfer_denied で拒否されます'
+    + '（外部Providerへのフォールバックなし・課金0）。ローカルモック評価を行う場合は SISO_EVALUATION_MOCK_ENABLED=true を設定してください',
+  )
 }
 
 const runner = await run({

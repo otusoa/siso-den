@@ -18,7 +18,8 @@ import { getOcrConfig } from '../ocr/config.ts'
 import { hashFileSha256 } from '../ocr/engine.ts'
 import { discardStagedOriginal, publishOriginal, stageOriginal } from '../storage/originals.ts'
 import { createEvaluationTask, type EvaluationMockBoundary } from '../worker/evaluation-task.ts'
-import { createLocalEvaluationMock } from '../worker/evaluation-mock.ts'
+import { createLocalEvaluationMock, isLocalEvaluationMockEnabled } from '../worker/evaluation-mock.ts'
+import { C1_EVALUATION_BUDGET_LABEL } from './budget.ts'
 import { readEvaluation } from './results.ts'
 import { failureCodeFromRun } from './dto.ts'
 import { recordEvaluationReview } from './service.ts'
@@ -78,6 +79,26 @@ test('所見の範囲外rectのreportedRect分離・異常所見の拒否・既�
   const reconciled = await localMock.reconcile('transfer-1')
   assert.deepEqual(reconciled, called)
   assert.equal(await localMock.reconcile('missing-transfer'), 'lost')
+})
+
+// ローカルモックのFail-Closedスイッチ（DB不要の単体検証）
+test('ローカルモックは SISO_EVALUATION_MOCK_ENABLED=true の完全一致時だけ送信を許可する', async () => {
+  const previous = process.env.SISO_EVALUATION_MOCK_ENABLED
+  try {
+    for (const value of [undefined, '', 'false', 'TRUE', '1', 'yes']) {
+      if (value === undefined) delete process.env.SISO_EVALUATION_MOCK_ENABLED
+      else process.env.SISO_EVALUATION_MOCK_ENABLED = value
+      assert.equal(isLocalEvaluationMockEnabled(), false)
+      const localMock = createLocalEvaluationMock()
+      assert.equal(await localMock.maySend({ provider: 'local-evaluation-mock@v1', purpose: 'ocr_evaluate', payload: '{}' }), false)
+    }
+    process.env.SISO_EVALUATION_MOCK_ENABLED = 'true'
+    assert.equal(isLocalEvaluationMockEnabled(), true)
+    assert.equal(await createLocalEvaluationMock().maySend({ provider: 'local-evaluation-mock@v1', purpose: 'ocr_evaluate', payload: '{}' }), 'local-mock-v1')
+  } finally {
+    if (previous === undefined) delete process.env.SISO_EVALUATION_MOCK_ENABLED
+    else process.env.SISO_EVALUATION_MOCK_ENABLED = previous
+  }
 })
 
 const adminUrl = process.env.SISO_QA07_DB_URL
@@ -356,6 +377,11 @@ out.joinpath('fixture.json').write_text(json.dumps({
   const initialRequest = { inputVersion: 1, ocrRunId: main.ocrRunId, targets: [{ page: 1, lineId: 'line_1' }] }
   assert.equal((await post(`/api/sources/${main.sourceId}/evaluation-runs`, initialRequest, researcher.cookie)).status, 503)
   await adminPool.query("insert into siso.budgets (id, label, limit_cents) values ($1, 'QA-07 mock budget', 500)", [budgetId])
+  // UUIDの行が存在しても label が C1 専用でなければ別用途の誤指定として 503 で拒否する
+  const wrongPurposeBudget = await post(`/api/sources/${main.sourceId}/evaluation-runs`, initialRequest, researcher.cookie)
+  assert.equal(wrongPurposeBudget.status, 503)
+  assert.equal((wrongPurposeBudget.body as { error: { code: string } }).error.code, 'EVALUATION_BUDGET_UNAVAILABLE')
+  await adminPool.query('update siso.budgets set label = $2 where id = $1', [budgetId, C1_EVALUATION_BUDGET_LABEL])
   assert.equal((await post(`/api/sources/${main.sourceId}/evaluation-runs`, { ...initialRequest, budgetId }, researcher.cookie)).status, 400)
 
   // モックProvider境界（制御可能・実通信なし）
@@ -896,6 +922,70 @@ out.joinpath('fixture.json').write_text(json.dumps({
       .some(row => row.id === poorRun && row.status === 'failed'))
   })
 
+  await t.test('モック無効時は実Provider環境変数があっても外部へフォールバックせず予約を返却して拒否する', async () => {
+    const envKeys = [
+      'SISO_EVALUATION_MOCK_ENABLED', 'SISO_EVALUATION_PROVIDER', 'SISO_EVALUATION_REAL_SEND_ENABLED',
+      'SISO_EVALUATION_ALLOWED_SOURCE_IDS', 'MOONSHOT_API_KEY', 'MOONSHOT_MODEL', 'MOONSHOT_BASE_URL',
+      'MOONSHOT_BUDGET_USD', 'SISO_QA08_TOTAL_BUDGET_USD',
+    ] as const
+    const saved = Object.fromEntries(envKeys.map(key => [key, process.env[key]]))
+    const originalFetch = globalThis.fetch
+    let externalFetches = 0
+    try {
+      Object.assign(process.env, {
+        SISO_EVALUATION_PROVIDER: 'moonshot', SISO_EVALUATION_REAL_SEND_ENABLED: 'true',
+        SISO_EVALUATION_ALLOWED_SOURCE_IDS: String(main.sourceId),
+        MOONSHOT_API_KEY: 'should-not-be-used', MOONSHOT_MODEL: 'unused-model',
+        MOONSHOT_BASE_URL: 'https://api.moonshot.ai/v1', MOONSHOT_BUDGET_USD: '10',
+        SISO_QA08_TOTAL_BUDGET_USD: '10',
+      })
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const target = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        if (target.startsWith(origin)) return originalFetch(input, init)
+        externalFetches++
+        throw new Error('unexpected_external_fetch')
+      }) as typeof fetch
+
+      for (const flag of [undefined, 'false']) {
+        if (flag === undefined) delete process.env.SISO_EVALUATION_MOCK_ENABLED
+        else process.env.SISO_EVALUATION_MOCK_ENABLED = flag
+
+        const disabledRun = (await post(`/api/sources/${main.sourceId}/evaluation-runs`, {
+          inputVersion: 1, ocrRunId: main.ocrRunId, targets: [{ id: 't1', page: 1, lineId: 'line_1' }],
+        }, researcher.cookie)).body as { id: string }
+        const budgetBefore = (await adminPool.query(
+          'select reserved_cents, used_cents from siso.budgets where id = $1', [budgetId],
+        )).rows[0]
+        const callsBefore = mockCalls.length
+
+        // worker/index.ts と同じローカルモック固定境界を、実Provider設定ありの環境で実行する
+        const disabledTask = createEvaluationTask({ pool: restrictedAppPool, mock: createLocalEvaluationMock() })
+        await disabledTask({ runId: disabledRun.id }, { logger: { warn() {}, info() {}, error() {} } } as unknown as Parameters<Task>[1])
+
+        const state = (await adminPool.query<{ status: string; result: string | null }>(
+          'select status, result from siso.runs where id = $1', [disabledRun.id],
+        )).rows[0]
+        assert.equal(state.status, 'failed')
+        assert.equal(failureCodeFromRun('failed', state.result), 'transfer_denied')
+        assert.equal(Number((await adminPool.query('select count(*) n from siso.attempts where run_id = $1', [disabledRun.id])).rows[0].n), 0)
+        assert.equal(Number((await adminPool.query('select count(*) n from siso.artifacts where run_id = $1', [disabledRun.id])).rows[0].n), 0)
+        assert.deepEqual(
+          (await adminPool.query('select reserved_cents, used_cents from siso.budgets where id = $1', [budgetId])).rows[0],
+          budgetBefore,
+          '拒否時に予算予約は全額返却され消費・保留が増えないこと',
+        )
+        assert.equal(mockCalls.length, callsBefore)
+        assert.equal(externalFetches, 0)
+      }
+    } finally {
+      globalThis.fetch = originalFetch
+      for (const key of envKeys) {
+        if (saved[key] === undefined) delete process.env[key]
+        else process.env[key] = saved[key]
+      }
+    }
+  })
+
   await t.test('校訂・正式採用との分離・人間の確認履歴の保持・不変性', async () => {
     const { artifactId } = shared
     const bodyBefore = (await adminPool.query('select md5(body::text) h from siso.artifacts where id = $1', [artifactId])).rows[0].h
@@ -1387,6 +1477,134 @@ out.joinpath('fixture.json').write_text(json.dumps({
       await viewer.waitFor()
       assert.equal(await manual.count(), 0)
     } finally {
+      await browser.close()
+    }
+  })
+
+  // 独立検証: 開始POSTはサーバーが受理するがブラウザだけが応答を受け取れないケース（C1-05の再送禁止）
+  await t.test('開始POSTの応答喪失時にUIが不確実状態となり自動再送せずGET照合で既存Runを確認できる', {
+    skip: process.env.SISO_QA07_BROWSER !== '1',
+    timeout: 180_000,
+  }, async () => {
+    // この時点ではキューWorkerは停止済み（Run・Job登録と課金前の状態を確定的に観測する）
+    if (workerRunner) { await workerRunner.stop(); workerRunner = undefined }
+    const lossSource = await seedOcrSource('開始POST応答喪失の検証', 'researcher')
+    const budgetBefore = (await adminPool.query<{ reserved_cents: number; used_cents: number }>(
+      'select reserved_cents, used_cents from siso.budgets where id = $1', [budgetId],
+    )).rows[0]
+    const { chromium } = createRequire(join(webRoot, 'package.json'))('playwright-core')
+    const browser = await chromium.launch({ channel: 'msedge', headless: true })
+    const historyApiPath = historyPath(lossSource)
+    try {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+      page.setDefaultTimeout(30_000)
+      await page.context().addCookies(researcher.cookie.split('; ').map(pair => {
+        const split = pair.indexOf('=')
+        return { name: pair.slice(0, split), value: pair.slice(split + 1), url: origin }
+      }))
+      let startPostCount = 0
+      let upstreamStatus = 0
+      let createdRunId = ''
+      let historyGetCount = 0
+      let externalRequests = 0
+      await page.route('**/*', async (route: {
+        request(): { url(): string; method(): string }
+        fetch(): Promise<{ status(): number; json(): Promise<Record<string, unknown>> }>
+        abort(errorCode?: string): Promise<void>
+        continue(): Promise<void>
+      }) => {
+        const url = new URL(route.request().url())
+        if (url.origin !== origin) {
+          externalRequests++
+          await route.abort()
+          return
+        }
+        if (route.request().method() === 'POST' && url.pathname === `/api/sources/${lossSource.sourceId}/evaluation-runs` && !url.search) {
+          startPostCount++
+          // サーバーには実際に受理させ（Run・Jobは登録される）、その応答だけをブラウザへ届けず接続切断にする
+          const upstream = await route.fetch()
+          upstreamStatus = upstream.status()
+          if (upstreamStatus === 201) createdRunId = String((await upstream.json()).id ?? '')
+          await route.abort('connectionreset')
+          return
+        }
+        if (route.request().method() === 'GET' && url.pathname === `/api/sources/${lossSource.sourceId}/evaluation-runs`) {
+          historyGetCount++
+        }
+        await route.continue()
+      })
+
+      await page.goto(`${origin}/ocr-review?id=${lossSource.sourceId}&artifact=${lossSource.altoId}`)
+      await page.getByRole('button', { name: '原典画像', exact: true }).click()
+      await page.getByLabel('ALTO行').selectOption('line_1')
+      await page.getByRole('button', { name: '評価対象を確認する' }).click()
+      await page.getByRole('region', { name: '評価開始前の確認' }).getByText('葛字', { exact: false }).waitFor()
+      await page.getByRole('button', { name: '評価を開始する' }).click()
+
+      // 3. ブラウザには応答が届かず、4. UIが不確実状態になり開始系ボタンが無効化される
+      await page.getByRole('alert')
+        .filter({ hasText: '評価が受け付けられたか確認できません。再送せず、評価履歴から該当する実行を確認してください。' })
+        .waitFor()
+      assert.equal(upstreamStatus, 201, '開始POST自体はサーバーで正常に受理されていること')
+      assert.ok(createdRunId, 'サーバー側でRun IDが発行されていること')
+      const startButton = page.getByRole('button', { name: '評価を開始する' })
+      assert.equal(await startButton.isDisabled(), true)
+      assert.equal(await page.getByRole('button', { name: '評価対象を確認する' }).isDisabled(), true)
+      assert.equal(new URL(page.url()).searchParams.get('evaluation'), null, '応答喪失のためブラウザは新Run IDをURLへ確定できない')
+
+      // 1・2. サーバー受理済みの Run と Graphile Job が1件ずつ登録され、未送信のため Attempt・課金は発生していない
+      const runRows = (await adminPool.query<{ id: string; budget_id: string; status: string }>(
+        "select id, budget_id, status from siso.runs where source_id = $1 and kind = 'ocr_evaluate'", [lossSource.sourceId],
+      )).rows
+      assert.equal(runRows.length, 1)
+      assert.equal(runRows[0].id, createdRunId)
+      assert.equal(runRows[0].budget_id, budgetId)
+      assert.equal(runRows[0].status, 'pending')
+      const jobs = (await adminPool.query<{ n: number }>(
+        "select count(*)::int as n from graphile_worker.jobs where task_identifier = 'ocr:evaluate' and key = $1",
+        [`ocr_evaluate:${createdRunId}`],
+      )).rows
+      assert.equal(jobs[0].n, 1, '既存Runに対応する評価Jobが登録されていること')
+      assert.equal(Number((await adminPool.query('select count(*) n from siso.attempts where run_id = $1', [createdRunId])).rows[0].n), 0)
+      assert.deepEqual(
+        (await adminPool.query('select reserved_cents, used_cents from siso.budgets where id = $1', [budgetId])).rows[0],
+        budgetBefore,
+      )
+
+      // 5. 待機しても開始POSTは自動再送されない（GETによる履歴再取得は行われる）
+      await delay(3000)
+      assert.equal(startPostCount, 1, '応答喪失後に開始POSTが自動再送されないこと')
+      assert.ok(historyGetCount >= 1, '不確実状態の後に評価履歴のGET再取得が行われること')
+
+      // 6. GETによる履歴・Run詳細の再取得で既存Runを確認できる（新しいRunは作られない）
+      const history = await api(historyApiPath, {}, researcher.cookie)
+      assert.equal(history.status, 200)
+      const historyRuns = (history.body as { runs: { id: string }[] }).runs
+      assert.deepEqual(historyRuns.map(row => row.id), [createdRunId])
+      await page.getByRole('button', { name: '履歴を更新' }).click()
+      const historySection = page.locator('section.evaluation', { hasText: 'AI評価履歴' })
+      await historySection.getByText('実行待ち', { exact: false }).first().waitFor()
+      await page.getByRole('link', { name: '実行履歴の詳細', exact: true }).click()
+      const progress = page.getByRole('region', { name: '評価の実行状態' })
+      await progress.getByText('実行待ち', { exact: true }).waitFor()
+      assert.equal(new URL(page.url()).searchParams.get('evaluation'), createdRunId)
+      assert.equal(startPostCount, 1, '履歴・詳細の再取得で開始POSTは発生しないこと')
+
+      // 7. 既存JobをWorkerで処理してもRun・Attempt・課金は重複せず1回に収まる
+      workerRunner = await startRunner()
+      const done = await waitRunSucceeded(createdRunId)
+      assert.equal(done.attempts.length, 1)
+      assert.equal(Number((await adminPool.query("select count(*) n from siso.runs where source_id = $1 and kind = 'ocr_evaluate'", [lossSource.sourceId])).rows[0].n), 1)
+      assert.equal(Number((await adminPool.query('select count(*) n from siso.attempts where run_id = $1', [createdRunId])).rows[0].n), 1)
+      const budgetAfter = (await adminPool.query<{ reserved_cents: number; used_cents: number }>(
+        'select reserved_cents, used_cents from siso.budgets where id = $1', [budgetId],
+      )).rows[0]
+      assert.equal(budgetAfter.reserved_cents, budgetBefore.reserved_cents)
+      assert.equal(budgetAfter.used_cents - budgetBefore.used_cents, 5, '既存Runの1回分のモック費用だけ精算されること')
+      assert.equal(startPostCount, 1)
+      assert.equal(externalRequests, 0)
+    } finally {
+      if (workerRunner) { await workerRunner.stop().catch(() => {}); workerRunner = undefined }
       await browser.close()
     }
   })

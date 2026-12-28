@@ -6,7 +6,7 @@ import { canRequestOcr, type Actor } from '../auth/auth.ts'
 import { budgets } from '../db/schema.ts'
 import { inputManifestSchema, payloadFor, sha256Hex, toPublicManifest, verifyManifestIntegrity, type InputManifest } from '../evaluation/manifest.ts'
 import { readEvaluation } from '../evaluation/results.ts'
-import { authorizeReservedSend, settle } from '../../poc/ai/pipeline.ts'
+import { authorizeReservedSend, outcomes, settle } from '../../poc/ai/pipeline.ts'
 import type { BudgetHooks } from '../evaluation/providers/types.ts'
 
 const payloadSchema = z.strictObject({ runId: z.uuid() })
@@ -227,7 +227,8 @@ export function createEvaluationTask(options: { pool: Pool; mock: EvaluationMock
             provider, purpose: 'ocr_evaluate', payload, sourceId: run.source_id, expectedPayloadHash: sha256Hex(payload),
           }), budgets)
         if ('rejection' in guard || !('permission' in guard) || typeof guard.permission !== 'string') {
-          return endRun(tx, run.id, 'failed', 'budget_denied')
+          // 予算残額不足（budget_denied）とモック無効などの送信許可拒否（transfer_denied）を区別して記録する
+          return endRun(tx, run.id, 'failed', guard.rejection === outcomes.rejectedBudget ? 'budget_denied' : 'transfer_denied')
         }
         rightsVersion = guard.permission
       }

@@ -1,10 +1,11 @@
 import { and, eq } from 'drizzle-orm'
 import { defineHandler } from 'nitro'
 import { apiErrorSchema, createEvaluationRunRequestSchema, evaluationInputPreviewSchema, runDtoSchema } from '@siso-den/shared'
-import { ZodError, z } from 'zod'
+import { ZodError } from 'zod'
 import { canRequestOcr } from '../../../auth/auth'
 import { authorizeSourceReader, readError, revisionNumber } from '../../../auth/source-reader'
-import { budgets, sourceRevisions, sources } from '../../../db/schema'
+import { sourceRevisions, sources } from '../../../db/schema'
+import { findC1EvaluationBudgetId } from '../../../evaluation/budget'
 import { buildEvaluationInput, EvaluationError } from '../../../evaluation/input'
 import { startProductEvaluation } from '../../../evaluation/service'
 import { jsonResponse, toRunDto } from '../../../runs/dto'
@@ -42,11 +43,11 @@ export default defineHandler(async (event) => {
   if (!revision) return readError('REVISION_NOT_FOUND', '対象の版が見つかりません', 404)
 
   try {
-    const configuredBudget = z.uuid().safeParse(process.env.SISO_C1_EVALUATION_BUDGET_ID)
-    if (!configuredBudget.success) return readError('EVALUATION_BUDGET_UNAVAILABLE', '評価用の予算枠が設定されていません', 503)
-    const [budget] = await reader.db.select({ id: budgets.id }).from(budgets).where(eq(budgets.id, configuredBudget.data))
-    if (!budget) return readError('EVALUATION_BUDGET_UNAVAILABLE', '評価用の予算枠を確認できません', 503)
-    const request = { ...parsed.data, budgetId: budget.id }
+    const budgetId = await findC1EvaluationBudgetId(reader.db, process.env.SISO_C1_EVALUATION_BUDGET_ID)
+    if (!budgetId) {
+      return readError('EVALUATION_BUDGET_UNAVAILABLE', '評価用のC1専用予算枠が未設定か、指定UUIDの行がC1専用ではありません', 503)
+    }
+    const request = { ...parsed.data, budgetId }
     if (new URL(event.req.url).searchParams.get('preview') === 'true') {
       const manifest = await buildEvaluationInput(reader.db, { ...request, sourceId }, { storageRoot })
       return jsonResponse(evaluationInputPreviewSchema.parse({ regions: manifest.regions }))
