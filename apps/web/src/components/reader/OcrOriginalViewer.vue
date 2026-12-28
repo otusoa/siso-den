@@ -71,6 +71,20 @@ const markers = computed(() => {
     return [{ finding, rect, key: JSON.stringify([finding.regionId, finding.id]) }]
   })
 })
+// 選択中所見の親region（ALTO由来の信頼済み領域）の矩形。finding.rect が無い・ずれている場合の照合補助に使う。
+const parentRegion = computed(() => {
+  const info = frame.value
+  if (!info || !evaluationMatches.value || !props.selected || props.selected.page !== props.page) return null
+  const rect = props.manifest?.regions.find(row => row.id === props.selected?.regionId)?.rect
+  if (!rect || rect[0] < 0 || rect[1] < 0 || rect[0] + rect[2] > info.width || rect[1] + rect[3] > info.height) return null
+  return { rect, label: `${props.selected.regionId} の親領域` }
+})
+const showParentRegion = computed(() => {
+  const parent = parentRegion.value
+  if (!parent) return false
+  const own = props.selected?.rect
+  return !own || own.join(',') !== parent.rect.join(',')
+})
 function isSelected(finding: EvaluationFindingEntry) {
   return finding.regionId === props.selected?.regionId && finding.id === props.selected.id
 }
@@ -87,9 +101,10 @@ function updateOverlay() {
 function focusMarker() {
   if (lastFocus === props.focusRequest || !viewer || !item.value || !host.value?.clientWidth) return
   const marker = markers.value.find(row => isSelected(row.finding))
-  if (!marker) return
+  const targetRect = marker?.rect ?? parentRegion.value?.rect
+  if (!targetRect) return
   lastFocus = props.focusRequest
-  const [x, y, width, height] = marker.rect
+  const [x, y, width, height] = targetRect
   const margin = Math.max(24, width * 0.3, height * 0.3)
   viewer.viewport.fitBoundsWithConstraints(item.value.imageToViewportRectangle(
     x - margin, y - margin, width + margin * 2, height + margin * 2,
@@ -224,6 +239,12 @@ function cancelDrag() {
       >
         <g v-if="transform" :transform="transform">
           <rect
+            v-if="showParentRegion && parentRegion" class="region-parent-marker"
+            :x="parentRegion.rect[0]" :y="parentRegion.rect[1]"
+            :width="parentRegion.rect[2]" :height="parentRegion.rect[3]"
+            vector-effect="non-scaling-stroke" aria-hidden="true"
+          />
+          <rect
             v-for="{ finding, rect, key } in markers" :key="key"
             class="finding-marker" :class="{ active: isSelected(finding) }"
             :x="rect[0]" :y="rect[1]" :width="rect[2]" :height="rect[3]"
@@ -256,4 +277,5 @@ function cancelDrag() {
 .finding-marker.active, .finding-marker:focus { fill: #ac381f33; stroke: #ac381f; stroke-width: 3; }
 .selecting .finding-marker { pointer-events: none; }
 .manual-marker { fill: #4c694528; stroke: #4c6945; stroke-width: 2; stroke-dasharray: 5 3; }
+.region-parent-marker { fill: none; stroke: #2d5a88; stroke-width: 2; stroke-dasharray: 8 4; pointer-events: none; }
 </style>

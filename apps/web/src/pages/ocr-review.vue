@@ -16,6 +16,7 @@ import OcrOriginalViewer from '../components/reader/OcrOriginalViewer.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { computeGraphemeDiff } from '../utils/grapheme-diff'
 import { buildRouteSeriesQuery, resolveRevisionSaveBase, routeSeriesChanged } from '../utils/phase-a-safety'
+import { pickLatestAltoId } from '../utils/ocr-workflow'
 
 type LeftView = 'ocr' | 'image' | 'xml' | 'revision'
 
@@ -164,6 +165,14 @@ const selectedBaseId = computed(() => typeof route.query.artifact === 'string' ?
 
 const selectedBase = computed(() => artifacts.value.find((a) => a.id === selectedBaseId.value && a.kind === 'ocr_alto'))
 const baseAltos = computed(() => artifacts.value.filter((a) => a.kind === 'ocr_alto'))
+// 現在エディタがどの校訂版（または基礎OCR）を基礎に編集中かの表示ラベル
+const activeRevisionLabel = computed(() => {
+  if (!editorBaseVersionId.value) return '基礎OCRの本文（校訂を保存すると新しい校訂版になります）'
+  const found = versionsWithMeta.value.find(v => v.id === editorBaseVersionId.value)
+  return found ? `${formatTime(found.createdAt)} の校訂版${found.isHead ? '（最新の校訂）' : ''}` : '校訂版を読み込み中'
+})
+const transferTargetLabel = computed(() =>
+  typesetEditor.value?.transferTargetLabel ?? '校訂欄で挿入位置のカーソルを置くか、置換する文字列を選んでください')
 const rawXml = computed(() => {
   const raw = artifacts.value.find((a) => a.kind === 'ocr_raw' && (selectedBase.value ? a.runId === selectedBase.value.runId : false))
   const pages = raw && Array.isArray(raw.body.pages) ? raw.body.pages : []
@@ -364,8 +373,12 @@ async function loadInitial() {
     userRole.value = session?.user?.role
     if (sourceId.value) {
       await refreshArtifacts()
-      if (!selectedBaseId.value && baseAltos.value[0]) {
-        await router.replace({ path: '/ocr-review', query: { id: sourceId.value, artifact: baseAltos.value[0].id } })
+      // 明示的なURL指定（artifact）は尊重し、未指定のときだけ最新のOCR系列を初期選択にする（B-1）
+      if (!selectedBaseId.value && baseAltos.value.length) {
+        const defaultId = pickLatestAltoId(baseAltos.value)
+        if (defaultId) {
+          await router.replace({ path: '/ocr-review', query: { ...route.query, id: String(sourceId.value), artifact: defaultId } })
+        }
       }
       await refreshDetail()
       // エディタコンポーネントが描画されてから内容を読み込む
@@ -608,7 +621,7 @@ async function transferCandidate(candidate: string) {
     return
   }
   lastTransfer.value = result
-  transferMessage.value = '読み候補を校訂欄に転記しました。'
+  transferMessage.value = `読み候補を校訂欄に転記しました。${result.mode === 'insert' ? '（挿入：カーソル位置）' : '（置換：選択範囲）'}`
   draftDiffSource.value = 'transfer'
   draftDiffOpen.value = true
   mobilePane.value = 'editor'
@@ -777,6 +790,14 @@ onBeforeUnmount(() => {
             </p>
             <h2 class="source-title">{{ selectedSource.title }}</h2>
             <p class="muted">現在の正式な原文: 第{{ selectedSource.currentVersion }}版</p>
+            <div v-if="selectedBase" class="series-summary" data-testid="active-series-summary">
+              <p>
+                <strong>選択中のOCR系列:</strong>
+                出力 第{{ selectedBase.outputVersion }}版 · {{ sourceRangeLabel(selectedBase) }} · {{ formatTime(selectedBase.createdAt) }} 作成
+                （全 {{ baseAltos.length }} 系列中。切り替えは「OCR成果を切り替える・比較する」から）
+              </p>
+              <p><strong>編集の基礎になっている校訂:</strong> {{ activeRevisionLabel }}</p>
+            </div>
           </div>
         </div>
 
@@ -894,6 +915,7 @@ onBeforeUnmount(() => {
               <label><input v-model="evaluationVisible" type="checkbox"> 評価を表示</label>
               <label><input v-model="editorVisible" type="checkbox"> 校訂を表示</label>
             </div>
+            <p class="transfer-target" data-testid="transfer-target-label">{{ transferTargetLabel }}</p>
             <p v-if="transferMessage" class="save-status" role="status">{{ transferMessage }}</p>
             <div
               ref="editorGrid" class="editor-grid" :data-mobile-pane="mobilePane"
@@ -1176,6 +1198,9 @@ onBeforeUnmount(() => {
 
 select:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 .save-status { margin-top: 0.5rem; font-weight: 700; color: var(--ink); }
+.series-summary { margin-top: 0.5rem; padding: 0.5rem 0.75rem; border-left: 3px solid var(--accent); background: var(--paper); }
+.series-summary p { margin: 0.15rem 0; font-size: 0.9rem; }
+.transfer-target { margin: 0.35rem 0 0; font-size: 0.85rem; font-weight: 600; }
 .status-text { margin: 0; font-weight: 700; }
 .adopt-label { display: block; margin-bottom: 0.3rem; font-weight: 700; }
 select { min-height: 2.75rem; max-width: 100%; border-radius: 0.5rem; padding-inline: 0.5rem; border: 1px solid var(--control-border); background: var(--surface); color: var(--ink); }

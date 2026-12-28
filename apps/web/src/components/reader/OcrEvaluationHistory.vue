@@ -1,7 +1,11 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { FetchError, ofetch } from 'ofetch'
 import { MOCK_EVALUATION_BANNER, classifyEvaluationOrigin } from '../../utils/phase-a-safety'
+import {
+  DEFAULT_REVIEW_EVIDENCE, findingIdentity, nextUnreviewedFinding, resolveReviewEvidence,
+  type ReviewJudgmentValue,
+} from '../../utils/ocr-workflow'
 import { StepperItem, StepperRoot, StepperTitle, StepperTrigger } from 'reka-ui'
 import {
   evaluationArtifactDetailDtoSchema, evaluationHistoryDtoSchema, evaluationReviewDtoSchema, recordEvaluationReviewRequestSchema,
@@ -40,6 +44,8 @@ const issueLabel = { omission: '欠落', substitution: '置換', insertion: '挿
 const judgmentLabel = { confirmed: '確認', held: '保留', dismissed: '却下' }
 const reviewStatusLabel = { ...judgmentLabel, confirmed: '確認済み' }
 const savingReview = ref(false)
+const judgmentSelect = ref<HTMLSelectElement>()
+const findingsList = ref<HTMLUListElement>()
 const reviewMessages = ref(new Map<string, string>())
 type PendingReview = {
   request: RecordEvaluationReviewRequest
@@ -123,7 +129,7 @@ async function fetchDetail(id: string, signal?: AbortSignal) {
   return evaluationArtifactDetailDtoSchema.parse(raw)
 }
 
-async function reconcileReview(id: string, pending: PendingReview) {
+async function reconcileReview(id: string, pending: PendingReview): Promise<boolean> {
   try {
     const updated = await fetchDetail(id)
     const match = updated.reviews.some(row => pending.createdId
@@ -145,8 +151,10 @@ async function reconcileReview(id: string, pending: PendingReview) {
       : pending.createdId
         ? '保存した記録を履歴で確認できません。履歴を再取得してください。'
         : '履歴に今回の記録は見つかりませんでした。履歴を確認してから判断を記録してください。')
+    return match
   } catch {
     reviewMessages.value.set(id, '確認履歴を取得できませんでした。履歴を再取得してください。')
+    return false
   }
 }
 
@@ -162,12 +170,11 @@ async function refreshReview() {
   }
 }
 
-async function saveReview() {
+async function submitReview(inputData: RecordEvaluationReviewRequest): Promise<boolean> {
   const id = artifactId.value
-  const input = reviewInput.value
-  if (!id || !input.success || !props.canReview || savingReview.value || pendingReview.value) return
+  if (!id || !props.canReview || savingReview.value || pendingReview.value) return false
   const pending: PendingReview = {
-    request: input.data,
+    request: inputData,
     previousIds: new Set(detail.value?.reviews.map(row => row.id)),
   }
   savingReview.value = true
@@ -176,20 +183,83 @@ async function saveReview() {
   try {
     try {
       const raw = await ofetch(`/api/evaluations/artifacts/${id}/reviews`, {
-        method: 'POST', body: input.data, retry: 0,
+        method: 'POST', body: inputData, retry: 0,
       })
       pending.createdId = evaluationReviewDtoSchema.parse(raw).id
     } catch (error) {
       if (error instanceof FetchError && [400, 401, 403, 404, 422].includes(error.statusCode ?? 0)) {
         pendingReviews.value.delete(id)
         reviewMessages.value.set(id, '確認記録を保存できませんでした。対象の所見と操作権限を確認してください。')
-        return
+        return false
       }
     }
-    await reconcileReview(id, pending)
+    return await reconcileReview(id, pending)
   } finally {
     savingReview.value = false
   }
+}
+
+async function saveReview() {
+  const input = reviewInput.value
+  if (!input.success) return
+  await submitReview(input.data)
+}
+
+function isUnreviewed(finding: EvaluationFindingEntry) {
+  return reviewsOf(finding).length === 0
+}
+
+function findNextUnreviewed() {
+  return nextUnreviewedFinding(findings.value, selectedFinding.value, isUnreviewed, findingIdentity)
+}
+
+// 記録後の移動では所見詳細のフォーカス（判断セレクト）を保ちつつ、原典側にも選択所見を通知する
+async function advanceToFinding(target: EvaluationFindingEntry) {
+  selectedFinding.value = target
+  emit('locate', target)
+  await nextTick()
+  const activeButton = findingsList.value?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')
+  activeButton?.scrollIntoView({ block: 'nearest' })
+  judgmentSelect.value?.focus()
+}
+
+async function goNextUnreviewed() {
+  if (!artifactId.value) return
+  const target = findNextUnreviewed()
+  if (target) {
+    await advanceToFinding(target)
+    reviewMessages.value.set(artifactId.value, '次の未確認所見へ移動しました（確認記録の自動保存はしていません）。')
+  } else {
+    reviewMessages.value.set(artifactId.value, '表示中の所見に未確認のものはありません。絞り込み条件を確認してください。')
+  }
+}
+
+// 既存APIの judgment（confirmed / dismissed）と evidence をそのまま使い、保存が履歴で確認できたときだけ次へ進む
+async function saveJudgmentAndNext(judgment: 'confirmed' | 'dismissed') {
+  const id = artifactId.value
+  const finding = selectedFinding.value
+  if (!id || !finding || !props.canReview || savingReview.value || pendingReview.value) return
+  const parsed = recordEvaluationReviewRequestSchema.safeParse({
+    regionId: finding.regionId,
+    findingId: finding.id,
+    judgment,
+    evidence: resolveReviewEvidence(judgment, evidence.value),
+  })
+  if (!parsed.success) return
+  const saved = await submitReview(parsed.data)
+  if (!saved) return
+  const target = findNextUnreviewed()
+  if (target) {
+    await advanceToFinding(target)
+    reviewMessages.value.set(id, '確認記録を保存しました。次の未確認所見へ進みました。')
+  } else {
+    reviewMessages.value.set(id, '確認記録を保存しました。表示中の未確認所見は他にありません。')
+  }
+}
+
+// 編集可能な定型文を下書きへ入れる（研究者が内容を確認・編集してから記録する。自動保存はしない）
+function fillEvidenceTemplate(judgment: ReviewJudgmentValue) {
+  evidence.value = DEFAULT_REVIEW_EVIDENCE[judgment]
 }
 
 function regionOf(finding: EvaluationFindingEntry) {
@@ -320,7 +390,7 @@ watch([() => selectedRun.value?.artifactId, retryDetail], async ([id], _, onClea
         </div>
         <p v-if="!findings.length">該当する所見はありません。</p>
         <div v-else class="findings">
-          <ul aria-label="所見一覧">
+          <ul ref="findingsList" aria-label="所見一覧">
             <li v-for="finding in findings" :key="JSON.stringify([finding.regionId, finding.id])">
               <button type="button" :aria-pressed="selectedFinding === finding" @click="selectedFinding = finding; emit('locate', finding)">
                 {{ finding.page }}ページ · {{ label(finding) }} · {{ reviewStatus(finding) }}
@@ -340,7 +410,7 @@ watch([() => selectedRun.value?.artifactId, retryDetail], async ([id], _, onClea
               <dt>AIの根拠</dt><dd class="verbatim">{{ selectedFinding.evidence }}</dd>
               <dt>AIの読み候補</dt>
               <dd v-if="selectedFinding.candidates?.length">
-                <p v-if="canReview && canTransferFromResult">校訂欄で転記先を選んでから、候補を押してください。</p>
+                <p v-if="canReview && canTransferFromResult">校訂欄で置換したい文字列を選ぶか、挿入位置にカーソルを置いてから候補を押してください（挿入と置換は下の転記先表示で確認できます）。</p>
                 <p v-else-if="canReview && !canTransferFromResult" class="candidate-block-reason" data-testid="candidate-block-reason">
                   {{ origin.candidateBlockReason }}
                 </p>
@@ -358,10 +428,15 @@ watch([() => selectedRun.value?.artifactId, retryDetail], async ([id], _, onClea
                 </ul>
               </dd>
               <dd v-else>候補なし</dd>
-              <dt v-if="selectedFinding.rect">検証済み座標（ページ画像のpx）</dt>
-              <dd v-if="selectedFinding.rect">{{ selectedFinding.rect.join(', ') }}</dd>
-              <dt v-if="selectedFinding.reportedRect">AIの申告座標（未検証）</dt>
-              <dd v-if="selectedFinding.reportedRect">{{ selectedFinding.reportedRect.join(', ') }}</dd>
+              <dt v-if="selectedFinding.rect || selectedFinding.reportedRect">位置情報</dt>
+              <dd v-if="selectedFinding.rect || selectedFinding.reportedRect">
+                <details class="tech-info">
+                  <summary>技術情報（検証済み・未検証の座標値）</summary>
+                  <p v-if="selectedFinding.rect">検証済み座標（ページ画像のpx）: {{ selectedFinding.rect.join(', ') }}</p>
+                  <p v-if="selectedFinding.reportedRect">AIの申告座標（未検証）: {{ selectedFinding.reportedRect.join(', ') }}</p>
+                  <p>領域ID: {{ selectedFinding.regionId }}</p>
+                </details>
+              </dd>
               <dt>確認状態</dt><dd>{{ reviewStatus(selectedFinding) }}</dd>
               <dt>確認履歴</dt>
               <dd v-if="reviewsOf(selectedFinding).length">
@@ -376,7 +451,7 @@ watch([() => selectedRun.value?.artifactId, retryDetail], async ([id], _, onClea
               <fieldset :disabled="savingReview || !!pendingReview">
                 <legend>この所見への判断を記録</legend>
                 <label>判断
-                  <select v-model="reviewJudgment" required>
+                  <select ref="judgmentSelect" v-model="reviewJudgment" required>
                     <option :value="undefined" disabled>選択してください</option>
                     <option v-for="(name, key) in judgmentLabel" :key="key" :value="key">{{ name }}</option>
                   </select>
@@ -384,7 +459,17 @@ watch([() => selectedRun.value?.artifactId, retryDetail], async ([id], _, onClea
                 <label>根拠・補足（必須）
                   <textarea v-model="evidence" required maxlength="2000" rows="3" />
                 </label>
+                <div class="template-actions">
+                  <button type="button" @click="fillEvidenceTemplate('confirmed')">確認の定型文を入力</button>
+                  <button type="button" @click="fillEvidenceTemplate('dismissed')">却下の定型文を入力</button>
+                </div>
                 <button type="submit" :disabled="!reviewInput.success">判断を記録</button>
+                <div class="quick-review-actions" role="group" aria-label="所見の連続確認">
+                  <button type="button" data-testid="confirm-next-button" :disabled="savingReview || !!pendingReview" @click="saveJudgmentAndNext('confirmed')">確認（採用）して次へ</button>
+                  <button type="button" data-testid="dismiss-next-button" :disabled="savingReview || !!pendingReview" @click="saveJudgmentAndNext('dismissed')">却下して次へ</button>
+                </div>
+                <p class="review-hint">連続確認ボタンは根拠欄の文章（空欄のときは判断内容を示す既定文）を記録し、保存を確認できた場合だけ次の未確認所見へ進みます。原典照合の有無などの事実は自動では書き込みません。</p>
+                <button type="button" class="next-unreviewed" data-testid="next-unreviewed-button" @click="goNextUnreviewed">次の未確認所見へ（記録せず移動）</button>
               </fieldset>
             </form>
           </div>
@@ -419,6 +504,12 @@ dt { font-weight: 600; }
 fieldset { display: grid; gap: 0.5rem; min-inline-size: 0; }
 fieldset label { display: grid; gap: 0.25rem; }
 textarea { width: 100%; resize: vertical; }
+.template-actions, .quick-review-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.quick-review-actions button { font-weight: 700; background: #f5ede1; }
+.review-hint { margin: 0; font-size: 0.8rem; opacity: 0.85; }
+.next-unreviewed { justify-self: start; }
+.tech-info summary { cursor: pointer; font-weight: 600; }
+.tech-info p { margin: 0.3rem 0 0; }
 @container (min-width: 33rem) {
   .findings { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
 }

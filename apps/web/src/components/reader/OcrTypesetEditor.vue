@@ -15,6 +15,7 @@ import {
 } from '../../typesetting/tiptap-extensions'
 import type { MarkApplyResult } from '../../typesetting/tiptap-extensions'
 import { buildNativeLineElements, paginateNativeLines } from '../../typesetting/native-render'
+import { isDuplicateInsertion, type InsertRecord } from '../../utils/ocr-workflow'
 import '@fontsource/noto-serif-jp/400.css'
 
 // 親画面へは「正確な本文テキスト」と「組版注釈マーク」を分けて通知する（本文へルビ読みなどを混ぜない）
@@ -35,6 +36,8 @@ const rubyInput = ref<HTMLInputElement>()
 const rubySelection = ref<{ from: number; to: number }>()
 const markMessage = ref('')
 const hasTransferTarget = ref(false)
+const lastInsert = ref<InsertRecord | null>(null)
+const transferTargetLabel = ref('校訂欄で挿入位置のカーソルを置くか、置換する文字列を選んでください')
 const graphemes = new Intl.Segmenter('ja', { granularity: 'grapheme' })
 const markLabels = { ruby: 'ルビ', warichu: '割注', tcy: '縦中横' }
 const editDirection = ref<'horizontal' | 'vertical'>('horizontal')
@@ -84,12 +87,22 @@ const editor = useEditor({
   },
   onUpdate({ editor: instance }) {
     closeRubyInput()
+    // 手入力や取り消しなど本文が変わったら直前挿入の記録を破棄する（転記時はこの後で再設定する）
+    lastInsert.value = null
     // AI-G8: 正規化・trim・改行変換なしでそのまま抽出する
     emit('update:text', extractPlainText(instance.getJSON() as PmDoc))
     emit('update:marks', extractEditorialMarks(instance.getJSON() as PmDoc))
   },
-  onFocus() {
+  onFocus({ editor: instance }) {
     hasTransferTarget.value = true
+    updateTransferTargetLabel(instance.state.selection)
+  },
+  onSelectionUpdate({ editor: instance }) {
+    const { from, to, empty } = instance.state.selection
+    if (lastInsert.value && (from !== lastInsert.value.end || to !== lastInsert.value.end)) {
+      lastInsert.value = null
+    }
+    updateTransferTargetLabel(instance.state.selection)
   },
   onTransaction() {
     void nextTick(recomputePages)
@@ -150,9 +163,19 @@ function cancelRuby() {
 }
 
 // 外部（履歴から読み込み・系列切替など）から本文とマークを読み込む公開メソッド
+function updateTransferTargetLabel(selection: { empty: boolean }) {
+  if (selection.empty) {
+    transferTargetLabel.value = '転記先：カーソル位置への挿入（文字列は置き換えません）'
+  } else {
+    transferTargetLabel.value = '転記先：選択した文字列の置換（選択範囲だけを差し替えます）'
+  }
+}
+
 function loadContent(text: string, marks: EditorialMark[]) {
   closeRubyInput()
   hasTransferTarget.value = false
+  lastInsert.value = null
+  transferTargetLabel.value = '校訂欄で挿入位置のカーソルを置くか、置換する文字列を選んでください'
   if (editor.value) {
     editor.value.commands.setContent(textToProseMirror(text, marks))
   }
@@ -163,7 +186,7 @@ function focusEditor(atStart = true) {
   editor.value?.commands.focus(atStart ? 'start' : undefined)
 }
 
-function transferCandidate(candidate: string): { error: string } | { before: string; after: string } {
+function transferCandidate(candidate: string): { error: string } | { before: string; after: string; mode: 'insert' | 'replace' } {
   const instance = editor.value
   if (!instance || !props.canEdit || props.saving || !instance.isEditable) {
     return { error: '現在は校訂欄を編集できません。' }
@@ -199,6 +222,11 @@ function transferCandidate(candidate: string): { error: string } | { before: str
   if (!candidate.length || before.slice(start, end) === candidate) {
     return { error: '転記による本文の変更はありません。' }
   }
+  // 挿入直後の同じカーソル位置へ同じ候補を連続で押し直す重複挿入を止める
+  if (isDuplicateInsertion({ start, end, candidate, lastInsert: lastInsert.value })) {
+    return { error: '直前に同じ候補をこの位置へ挿入しています。重複挿入を防ぐため中止しました。挿入先のカーソルを移動してから指定し直してください。' }
+  }
+  const mode: 'insert' | 'replace' = start === end ? 'insert' : 'replace'
   // HTMLとして解釈せず、生の改行を保持したマークなしのテキストを一度だけ挿入する。
   const transaction = instance.state.tr.replaceWith(selection.from, selection.to, instance.schema.text(candidate))
   const after = extractPlainText(transaction.doc.toJSON() as PmDoc)
@@ -209,10 +237,12 @@ function transferCandidate(candidate: string): { error: string } | { before: str
   instance.view.dispatch(closeHistory(transaction))
   // 転記の直後の入力も同じ履歴項目に結合させない。
   instance.view.dispatch(closeHistory(instance.state.tr))
-  return { before, after }
+  // onUpdate / onSelectionUpdate の後で記録を設定する（挿入モードのみ直後の重複判定対象にする）
+  lastInsert.value = mode === 'insert' ? { candidate, start, end: start + candidate.length } : null
+  return { before, after, mode }
 }
 
-defineExpose({ loadContent, focusEditor, transferCandidate })
+defineExpose({ loadContent, focusEditor, transferCandidate, transferTargetLabel })
 
 const lineHtmls = computed(() => {
   const doc = editor.value?.getJSON() as PmDoc | undefined
