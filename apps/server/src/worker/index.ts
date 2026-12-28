@@ -6,7 +6,7 @@ import { getOcrConfig } from '../ocr/config.ts'
 import { createOcrTask } from './ocr-task.ts'
 import { createEvaluationTask } from './evaluation-task.ts'
 import { createLocalEvaluationMock, isLocalEvaluationMockEnabled } from './evaluation-mock.ts'
-import { createC2TransferTask } from '../c2/worker.ts'
+import { createC2ReapLeasesTask, createC2TransferTask } from '../c2/worker.ts'
 
 // 製品 OCR Worker の起動エントリ。
 // 実行方法: node --env-file-if-exists=.env apps/server/src/worker/index.ts
@@ -61,6 +61,8 @@ const runner = await run({
   noHandleSignals: true,
   // INT-T04 で確認された通常停止時のジョブ残存防止設定
   preset: { worker: { completeJobBatchDelay: 0 } },
+  // C2の期限切れleaseを1分ごとに回収する既存Graphile cron（jobKeyで重複起動を1件に抑制。HTTP送信は行わない）
+  crontab: '* * * * * c2:reap-leases ?jobKey=c2-reap-leases',
   taskList: {
     'ocr:run': createOcrTask({ pool: taskPool, storageRoot, config }),
     // C1の製品Workerでは、評価を外部通信しないローカルモックに固定する。
@@ -70,6 +72,7 @@ const runner = await run({
     }),
     // C2専用Task 'c2:transfer'：物理接続先は 127.0.0.1 のローカルstub限定・ダミーBearer固定。実Provider接続経路は持たない。
     'c2:transfer': createC2TransferTask({ pool: taskPool, storageRoot }),
+    'c2:reap-leases': createC2ReapLeasesTask({ pool: taskPool }),
   },
 })
 

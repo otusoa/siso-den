@@ -167,14 +167,80 @@ export type ProcessC2Result = {
   artifactId?: string
   confirmedArtifact?: boolean
   inFlight?: boolean
+  inFlightRetryAfterMs?: number
   recovered?: boolean
   failReason?: string | null
+}
+
+// HTTP応答待機中に正当な処理がlease切れで誤回収されないよう、実効leaseは timeoutMs + 5秒 を下限とする
+function effectiveLeaseMs(leaseMs?: number, timeoutMs?: number): number {
+  const boundedTimeout = Math.min(Math.max(1, timeoutMs ?? 15_000), 300_000)
+  return Math.max(leaseMs ?? C2_DEFAULT_DISPATCH_LEASE_MS, boundedTimeout + 5_000)
+}
+
+type AttemptRow = { id: string; outcome: string; created_at: Date; result: string | null }
+
+// 期限切れの send_pending / dispatch_started を共有規則で回収する（行ロックは呼び出し元Txで取得済みであること）。
+// send_pending のみ未送信確定として全額解放し、dispatch_started 以降は unknown + uncertain 保守確保に限定する（0円解放しない）。
+async function recoverExpiredAttemptInTx(tx: PoolClient, runId: string, att: AttemptRow, leaseMs: number) {
+  const ageMs = Date.now() - new Date(att.created_at).getTime()
+  if (att.outcome === 'send_pending') {
+    if (ageMs < leaseMs) {
+      const retryAfterMs = Math.max(1_000, leaseMs - ageMs)
+      return { expired: false as const, result: { httpSent: false, code: 'SEND_PENDING_IN_FLIGHT', inFlight: true, attemptId: att.id, inFlightRetryAfterMs: retryAfterMs } }
+    }
+    await tx.query(`update siso.attempts set outcome='failed_before_dispatch' where id=$1 and outcome='send_pending'`, [att.id])
+    await transitionCostInTx(tx, { runId, targetCostState: 'released', reason: 'crashed_after_pre_record_before_dispatch_commit' })
+    await appendEvent(tx, att.id, 'failed_before_dispatch', 'released', { recovered: true })
+    await markRunFailed(tx, runId, 'failed_before_dispatch')
+    return { expired: true as const, commState: 'failed_before_dispatch', costState: 'released', result: { httpSent: false, commState: 'failed_before_dispatch', costState: 'released', recovered: true, attemptId: att.id } }
+  }
+  if (att.outcome === 'dispatch_started') {
+    const startedAt = (() => { try { return Date.parse(JSON.parse(att.result ?? '{}').dispatchStartedAt) } catch { return NaN } })()
+    const dispatchAge = Number.isFinite(startedAt) ? Date.now() - startedAt : ageMs
+    if (dispatchAge < leaseMs) {
+      const retryAfterMs = Math.max(1_000, leaseMs - dispatchAge)
+      return { expired: false as const, result: { httpSent: false, code: 'DISPATCH_IN_FLIGHT', inFlight: true, attemptId: att.id, inFlightRetryAfterMs: retryAfterMs } }
+    }
+    await tx.query(`update siso.attempts set outcome='unknown' where id=$1 and outcome='dispatch_started'`, [att.id])
+    await transitionCostInTx(tx, { runId, targetCostState: 'uncertain', reason: 'lease_expired_after_dispatch_started' })
+    const afterState = (await getReservationForRun(tx, runId))?.state ?? 'uncertain'
+    await appendEvent(tx, att.id, 'unknown', afterState, { recovered: true })
+    await markRunFailed(tx, runId, 'transfer_unknown', { transferState: 'unknown' })
+    return { expired: true as const, commState: 'unknown', costState: afterState, result: { httpSent: false, commState: 'unknown', costState: afterState, recovered: true, attemptId: att.id } }
+  }
+  return { expired: false as const, result: undefined }
+}
+
+// 自分が新規にAttemptを作れない・実行中Attemptが存在する拒否処理では、他Workerの共有予約とRunを変更しない共通ヘルパー。
+async function denyNewRunAttemptOnlyInTx(tx: PoolClient, input: { runId: string; modelId: string; reasonCode: string; failureCode: string }) {
+  await tx.query('select pg_advisory_xact_lock(73960, hashtext($1))', [input.runId])
+  const prior = (await tx.query(`select id, outcome from siso.attempts where run_id=$1 order by seq desc limit 1 for update`, [input.runId])).rows[0] as { id: string; outcome: string } | undefined
+  if (prior) return { inserted: false as const, active: ['send_pending', 'dispatch_started'].includes(prior.outcome) }
+  const ins = await tx.query(
+    `insert into siso.attempts (run_id, seq, provider, outcome, cost_cents, result) values ($1,1,'c2-local-stub','denied',0,$2::text) returning id`,
+    [input.runId, JSON.stringify({ reasonCodes: [input.reasonCode], modelId: input.modelId, commState: 'denied', costState: 'released' })],
+  )
+  await transitionCostInTx(tx, { runId: input.runId, targetCostState: 'released', reason: input.reasonCode })
+  await appendEvent(tx, ins.rows[0].id as string, 'denied', 'released', { reason: input.reasonCode })
+  await markRunFailed(tx, input.runId, input.failureCode)
+  return { inserted: true as const, active: false }
+}
+
+// preflight の条件変化で予約解放する場合も、同時に走った他Workerが既にAttemptを作成・進行させていないことを確認してから行う。
+async function releasePreflightIfNoAttemptInTx(tx: PoolClient, runId: string, reason: string) {
+  await tx.query('select pg_advisory_xact_lock(73960, hashtext($1))', [runId])
+  const prior = (await tx.query(`select id, outcome from siso.attempts where run_id=$1 order by seq desc limit 1 for update`, [runId])).rows[0] as { id: string; outcome: string } | undefined
+  if (prior) return { released: false as const, active: ['send_pending', 'dispatch_started'].includes(prior.outcome) }
+  await transitionCostInTx(tx, { runId, targetCostState: 'released', reason })
+  await markRunFailed(tx, runId, 'preconditions_changed')
+  return { released: true as const, active: false }
 }
 
 // C2 Workerの1回実行本体。外部HTTP中はDBトランザクションを保持せず、自動再送・自動Provider切替を行わない。
 export async function processC2Run(opts: ProcessC2Options): Promise<ProcessC2Result> {
   const { pool, runId } = opts
-  const leaseMs = opts.leaseMs ?? C2_DEFAULT_DISPATCH_LEASE_MS
+  const leaseMs = effectiveLeaseMs(opts.leaseMs, opts.timeoutMs)
   const diag = (code: string, fields: Record<string, unknown> = {}) => safeDiagLog(opts.logger, code, fields)
   diag('c2_worker_enter', { runId })
 
@@ -188,7 +254,7 @@ export async function processC2Run(opts: ProcessC2Options): Promise<ProcessC2Res
     if (!bundle) return { done: true as const, result: { httpSent: false, code: 'RUN_OR_PREVIEW_NOT_FOUND' } }
     const att = (await tx.query(
       `select id, outcome, created_at, result from siso.attempts where run_id=$1 order by seq desc limit 1 for update`, [runId],
-    )).rows[0] as { id: string; outcome: string; created_at: Date; result: string | null } | undefined
+    )).rows[0] as AttemptRow | undefined
     if (!att) {
       if (!['pending', 'running'].includes(bundle.run_status)) {
         if (bundle.run_status === 'cancelled') {
@@ -199,25 +265,8 @@ export async function processC2Run(opts: ProcessC2Options): Promise<ProcessC2Res
       }
       return { done: false as const, bundle }
     }
-    const ageMs = Date.now() - new Date(att.created_at).getTime()
-    if (att.outcome === 'send_pending') {
-      if (ageMs < leaseMs) return { done: true as const, result: { httpSent: false, code: 'SEND_PENDING_IN_FLIGHT', inFlight: true, attemptId: att.id } }
-      await tx.query(`update siso.attempts set outcome='failed_before_dispatch' where id=$1 and outcome='send_pending'`, [att.id])
-      await transitionCostInTx(tx, { runId, targetCostState: 'released', reason: 'crashed_after_pre_record_before_dispatch_commit' })
-      await appendEvent(tx, att.id, 'failed_before_dispatch', 'released', { recovered: true })
-      await markRunFailed(tx, runId, 'failed_before_dispatch')
-      return { done: true as const, result: { httpSent: false, commState: 'failed_before_dispatch', recovered: true, attemptId: att.id } }
-    }
-    if (att.outcome === 'dispatch_started') {
-      const startedAt = (() => { try { return Date.parse(JSON.parse(att.result ?? '{}').dispatchStartedAt) } catch { return NaN } })()
-      const dispatchAge = Number.isFinite(startedAt) ? Date.now() - startedAt : ageMs
-      if (dispatchAge < leaseMs) return { done: true as const, result: { httpSent: false, code: 'DISPATCH_IN_FLIGHT', inFlight: true, attemptId: att.id } }
-      await tx.query(`update siso.attempts set outcome='unknown' where id=$1 and outcome='dispatch_started'`, [att.id])
-      await transitionCostInTx(tx, { runId, targetCostState: 'uncertain', reason: 'lease_expired_after_dispatch_started' })
-      await appendEvent(tx, att.id, 'unknown', 'uncertain', { recovered: true })
-      await markRunFailed(tx, runId, 'transfer_unknown', { transferState: 'unknown' })
-      return { done: true as const, result: { httpSent: false, commState: 'unknown', costState: 'uncertain', recovered: true, attemptId: att.id } }
-    }
+    const recovered = await recoverExpiredAttemptInTx(tx, runId, att, leaseMs)
+    if (recovered.result) return { done: true as const, result: recovered.result }
     if (att.outcome === 'response_received') {
       const res = await getReservationForRun(tx, runId)
       if (res && res.state === 'reserved') {
@@ -236,36 +285,23 @@ export async function processC2Run(opts: ProcessC2Options): Promise<ProcessC2Res
 
   if (realFlag || !localStub) {
     const code = realFlag ? 'real_provider_disabled' : 'local_stub_not_configured'
-    const out = await withTx(pool, async (tx) => {
-      const ins = await tx.query(
-        `insert into siso.attempts (run_id, seq, provider, outcome, cost_cents, result) values ($1,1,'c2-local-stub','denied',0,$2::text) returning id`,
-        [runId, JSON.stringify({ commState: 'denied', costState: 'released', reasonCodes: [code], modelId: imm.modelId })],
-      )
-      await transitionCostInTx(tx, { runId, targetCostState: 'released', reason: code })
-      await appendEvent(tx, ins.rows[0].id as string, 'denied', 'released', { reason: code })
-      await markRunFailed(tx, runId, code)
-      return { httpSent: false, code, commState: 'denied' }
-    })
-    return out
+    const out = await withTx(pool, async (tx) => denyNewRunAttemptOnlyInTx(tx, { runId, modelId: imm.modelId, reasonCode: code, failureCode: code }))
+    if (!out.inserted) return { httpSent: false, inFlight: out.active, code: out.active ? 'CONCURRENT_ATTEMPT_IN_PROGRESS' : code }
+    return { httpSent: false, code, commState: 'denied' }
   }
 
   // 1. 初回preflight（DB内で再認可・固定入力ハッシュ・Profile/Rights最新版・価格・PDPを再確認）
   const preflight = await withTx(pool, async (tx) => {
     const authOk = await recheckAuth(tx, imm.sourceId, bundle.created_by)
     if (!authOk) {
-      const ins = await tx.query(
-        `insert into siso.attempts (run_id, seq, provider, outcome, cost_cents, result) values ($1,1,'c2-local-stub','denied',0,$2::text) returning id`,
-        [runId, JSON.stringify({ reasonCodes: ['AUTHZ_REVOKED'], modelId: imm.modelId, commState: 'denied', costState: 'released' })],
-      )
-      await transitionCostInTx(tx, { runId, targetCostState: 'released', reason: 'auth_revoked' })
-      await appendEvent(tx, ins.rows[0].id as string, 'denied', 'released', { reason: 'auth_revoked' })
-      await markRunFailed(tx, runId, 'permission_denied')
+      const denied = await denyNewRunAttemptOnlyInTx(tx, { runId, modelId: imm.modelId, reasonCode: 'auth_revoked', failureCode: 'permission_denied' })
+      if (!denied.inserted) return { ok: false as const, result: { httpSent: false, inFlight: denied.active, code: denied.active ? 'CONCURRENT_ATTEMPT_IN_PROGRESS' : 'permission_denied' } }
       return { ok: false as const, result: { httpSent: false, code: 'permission_denied', commState: 'denied' } }
     }
     const prof = await latestProfileRevision(tx, imm.profileKey)
     if (!prof || prof.id !== imm.providerProfileRevisionId) {
-      await transitionCostInTx(tx, { runId, targetCostState: 'released', reason: 'profile_revision_changed' })
-      await markRunFailed(tx, runId, 'preconditions_changed')
+      const rel = await releasePreflightIfNoAttemptInTx(tx, runId, 'profile_revision_changed')
+      if (!rel.released) return { ok: false as const, result: { httpSent: false, inFlight: rel.active, code: 'concurrent_attempt_active' } }
       return { ok: false as const, result: { httpSent: false, code: 'profile_revision_changed' } }
     }
     const pb = prof.body
@@ -276,8 +312,8 @@ export async function processC2Run(opts: ProcessC2Options): Promise<ProcessC2Res
     const pdp = evaluatePdp(makePdpContext({ imm, rightsEff: rights.effective, profBody: pb, h5Outcome: localInspectH5(dto).outcome, authzOk: true }))
     const priceOk = imm.priceRevision === C2_PRICE_REVISION && imm.estimatedCostCents === C2_ESTIMATED_COST_CENTS && imm.maxRequestCents === C2_MAX_REQUEST_CENTS
     if (!hashesOk || !profOk || !sameIds(rights.currentRevisionIds, imm.rightsRevisionIds) || !pdp.allowed || !priceOk) {
-      await transitionCostInTx(tx, { runId, targetCostState: 'released', reason: 'version_or_policy_changed_at_worker' })
-      await markRunFailed(tx, runId, 'preconditions_changed')
+      const rel = await releasePreflightIfNoAttemptInTx(tx, runId, 'version_or_policy_changed_at_worker')
+      if (!rel.released) return { ok: false as const, result: { httpSent: false, inFlight: rel.active, code: 'concurrent_attempt_active' } }
       return { ok: false as const, result: { httpSent: false, code: 'preconditions_changed', commState: 'denied' } }
     }
     return { ok: true as const, dto, profBody: pb }
@@ -315,9 +351,14 @@ export async function processC2Run(opts: ProcessC2Options): Promise<ProcessC2Res
   })
 
   if (!g.ok) {
+    // 他WorkerのAttempt・共有予約に関わる非干渉結果では、予約解放やRun失敗化を一切行わない
+    if (g.nonInterfering) {
+      return { httpSent: g.httpSent, inFlight: Boolean(g.inFlight), code: g.code, attemptId: g.attemptId }
+    }
     await withTx(pool, async (tx) => {
       const r = await getReservationForRun(tx, runId)
-      if (r && r.state === 'reserved' && g.commState !== 'unknown') {
+      // 解放対象は「未送信が確定した denied」のみ（Guarded Fetch 内で既にCAS解放済みの場合は duplicate で冪等終了）
+      if (r && r.state === 'reserved' && g.commState === 'denied') {
         await transitionCostInTx(tx, { runId, targetCostState: 'released', reason: (g.code || 'denied').toLowerCase() })
       }
       const code = g.commState === 'unknown' ? 'transfer_unknown'
@@ -447,6 +488,42 @@ export async function releaseC2ReservationForCancelledRun(pool: Pool, runId: str
   })
 }
 
+// 期限切れleaseの定期回収。SQLのcreated_atカットオフは必要条件の絞り込みに留め、各行のロックTx内で正確な経過時間を再判定する。
+// 1 Attemptごとに独立Txで処理し、行ロック＋outcome CAS＋予約CAS／冪等キーにより、重複回収や通常Workerとの同時実行でも一度だけ遷移する。
+export async function reapExpiredC2Leases(
+  pool: Pool,
+  options: { leaseMs?: number; timeoutMs?: number; limit?: number } = {},
+): Promise<{ reaped: Array<{ attemptId: string; runId: string; fromOutcome: string; toOutcome: string; costState: string }>; errors: number }> {
+  const leaseMs = effectiveLeaseMs(options.leaseMs, options.timeoutMs)
+  const limit = Math.min(Math.max(1, options.limit ?? 20), 200)
+  const cutoff = new Date(Date.now() - leaseMs)
+  const candidates = (await pool.query(
+    `select id, run_id from siso.attempts where outcome in ('send_pending', 'dispatch_started') and created_at < $1 order by created_at asc limit $2`,
+    [cutoff, limit],
+  )).rows as Array<{ id: string; run_id: string }>
+
+  const reaped: Array<{ attemptId: string; runId: string; fromOutcome: string; toOutcome: string; costState: string }> = []
+  let errors = 0
+  for (const c of candidates) {
+    try {
+      const one = await withTx(pool, async (tx) => {
+        const att = (await tx.query(
+          `select id, outcome, created_at, result from siso.attempts where id=$1 and run_id=$2 for update`, [c.id, c.run_id],
+        )).rows[0] as AttemptRow | undefined
+        if (!att || (att.outcome !== 'send_pending' && att.outcome !== 'dispatch_started')) return null
+        const fromOutcome = att.outcome
+        const r = await recoverExpiredAttemptInTx(tx, c.run_id, att, leaseMs)
+        if (!r.expired) return null
+        return { attemptId: att.id, runId: c.run_id, fromOutcome, toOutcome: r.commState, costState: r.costState }
+      })
+      if (one) reaped.push(one)
+    } catch {
+      errors += 1
+    }
+  }
+  return { reaped, errors }
+}
+
 // Graphile Worker Task（'c2:transfer'）ファクトリ。C1の 'ocr:evaluate' Task とは分離する。
 export function createC2TransferTask(options: Omit<ProcessC2Options, 'runId'> & { localStub?: { host: '127.0.0.1'; port: number } | null }): Task {
   return async (payload, helpers) => {
@@ -454,10 +531,32 @@ export function createC2TransferTask(options: Omit<ProcessC2Options, 'runId'> & 
     if (!parsed.success) throw new Error('c2_transfer_invalid_payload')
     const result = await processC2Run({ ...options, runId: parsed.data.runId })
     if (result.inFlight) {
-      // Graphileのジョブロックとは別に生きたleaseへ干渉しない。HTTP再送や失敗化をせず今回の重複起動分だけ正常終了させる。
-      helpers.logger.info(`c2:transfer skipped in-flight attempt (lease active)`)
+      // 他Workerが所有するleaseへ干渉せず、かつジョブだけを残さないよう lease 失効後の確認ジョブを1件だけ積む。
+      // jobKey をRun単位で固定し preserve_run_at にすることで、重複スケジュールは同一行に集約され蓄積しない（既存の登録キー c2-transfer:<previewId> とも衝突しない）。
+      // 万一重複実行されても、Run終了後の確認ジョブは processC2Run 冒頭の終了判定でHTTP送信・予約変更をせず終了する。
+      const rawDelay = result.inFlightRetryAfterMs ?? effectiveLeaseMs(options.leaseMs, options.timeoutMs)
+      const delayMs = Math.min(Math.max(1_000, rawDelay), 60_000)
+      await helpers.addJob('c2:transfer', { runId: parsed.data.runId }, {
+        runAt: new Date(Date.now() + delayMs),
+        jobKey: `c2-transfer-followup:${parsed.data.runId}`,
+        jobKeyMode: 'preserve_run_at',
+        maxAttempts: 3,
+      })
+      helpers.logger.info(`c2:transfer deferred post-lease recheck scheduled (delayMs=${delayMs})`)
       return
     }
     helpers.logger.debug(`c2:transfer finished comm=${result.commState ?? 'none'} httpSent=${result.httpSent}`)
+  }
+}
+
+// 定期lease回収用のcron Task（payloadはGraphileの _cron メタデータを含むため参照しない）。HTTP送信は一切行わない。
+export function createC2ReapLeasesTask(options: { pool: Pool; leaseMs?: number; timeoutMs?: number }): Task {
+  return async (_payload, helpers) => {
+    try {
+      const r = await reapExpiredC2Leases(options.pool, { leaseMs: options.leaseMs, timeoutMs: options.timeoutMs, limit: 50 })
+      if (r.reaped.length > 0 || r.errors > 0) helpers.logger.info(`c2:reap-leases reaped=${r.reaped.length} errors=${r.errors}`)
+    } catch {
+      helpers.logger.error('c2:reap-leases scan failed')
+    }
   }
 }

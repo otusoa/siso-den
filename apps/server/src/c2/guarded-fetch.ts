@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { extractRequestId, redactSecret } from '../evaluation/providers/guarded-http.ts'
 import { canonicalDigest, sha256Bytes } from './canon.ts'
 import { C2_DUMMY_BEARER } from './constants.ts'
-import { linkAttemptToReservationInTx, getReservationForRun, transitionCostInTx } from './budget-ledger.ts'
+import { linkAttemptToReservationInTx, getReservationForRun, lockBudgetAccount, transitionCostInTx } from './budget-ledger.ts'
 import { writeDecision } from './preview-service.ts'
 import { withTx } from './tx.ts'
 import type { Pool } from 'pg'
@@ -171,25 +171,21 @@ async function markRunFailedPreserveLineage(tx: Parameters<Parameters<typeof wit
   )
 }
 
+// 拒否Attemptの新規記録。既存Attemptが1件でも存在する場合は他Workerの進行中試行を上書きせず、予約解放も行わない。
+// Run単位のadvisory lock（送信前INSERTと同じ 73960）で直列化し、同時実行によるdenied二重INSERTも防ぐ。
 async function recordDeniedAttempt(pool: Pool, input: { runId: string; previewId: string; reasonCodes: string[]; bodySha: string }) {
   return withTx(pool, async (tx) => {
+    await tx.query('select pg_advisory_xact_lock(73960, hashtext($1))', [input.runId])
     const prior = (await tx.query(`select id, outcome from siso.attempts where run_id=$1 order by seq desc limit 1 for update`, [input.runId])).rows[0] as { id: string; outcome: string } | undefined
-    if (prior && !['send_pending', 'denied'].includes(prior.outcome)) return { attemptId: prior.id, reused: true }
+    if (prior) return { attemptId: prior.id, priorOutcome: prior.outcome, created: false }
     const r = await getReservationForRun(tx, input.runId)
-    if (prior && prior.outcome === 'send_pending') {
-      await tx.query(`update siso.attempts set outcome='denied' where id=$1 and outcome='send_pending'`, [prior.id])
-      if (r && r.state === 'reserved') await transitionCostInTx(tx, { runId: input.runId, targetCostState: 'released', reason: input.reasonCodes[0] || 'denied' })
-      await appendAttemptEvent(tx, { attemptId: prior.id, commState: 'denied', costState: 'released', meta: { reasonCodes: input.reasonCodes } })
-      return { attemptId: prior.id, reused: false }
-    }
-    if (prior && prior.outcome === 'denied') return { attemptId: prior.id, reused: true }
     const ins = await tx.query(
       `insert into siso.attempts (run_id, seq, provider, outcome, cost_cents, result) values ($1,1,$2,'denied',0,$3::text) returning id`,
       [input.runId, 'c2-local-stub', JSON.stringify({ commState: 'denied', costState: 'released', reasonCodes: input.reasonCodes, requestBodySha256: input.bodySha, previewId: input.previewId })],
     )
     if (r && r.state === 'reserved') await transitionCostInTx(tx, { runId: input.runId, targetCostState: 'released', reason: input.reasonCodes[0] || 'denied' })
     await appendAttemptEvent(tx, { attemptId: ins.rows[0].id as string, commState: 'denied', costState: 'released', meta: { reasonCodes: input.reasonCodes } })
-    return { attemptId: ins.rows[0].id as string, reused: false }
+    return { attemptId: ins.rows[0].id as string, priorOutcome: 'denied', created: true }
   })
 }
 
@@ -244,6 +240,9 @@ export type GuardedFetchResult = {
   policyRejection?: string
   transportStatus?: string
   reasonCodes?: string[]
+  inFlight?: boolean
+  // 他Workerが作成・所有するAttemptや既存の結果に触れた非干渉の拒否を示す。予約解放・Run失敗化をしてはいけない。
+  nonInterfering?: boolean
 }
 
 // C2 Guarded Fetch（PEP）。
@@ -256,8 +255,13 @@ export async function guardedFetchSend(opts: GuardedFetchOptions): Promise<Guard
 
   const denyBeforeRecord = async (reason: string, extra: string[] = []): Promise<GuardedFetchResult> => {
     const reasons = [...new Set([reason, ...extra])]
-    await recordDeniedAttempt(pool, { runId, previewId, reasonCodes: reasons, bodySha: computedBodySha }).catch(() => {})
-    return { ok: false, httpSent: false, stage: 'pre-record', code: reason, commState: 'denied', reasonCodes: reasons }
+    const rec = await recordDeniedAttempt(pool, { runId, previewId, reasonCodes: reasons, bodySha: computedBodySha }).catch(() => null)
+    // 拒否記録に失敗した場合も、同時実行中の他Workerの予約・Runを勝手に解放・失敗化しない
+    if (!rec || !rec.created) {
+      const inFlight = rec ? ['send_pending', 'dispatch_started'].includes(rec.priorOutcome) : true
+      return { ok: false, httpSent: false, stage: 'pre-record', code: reason, nonInterfering: true, inFlight, attemptId: rec?.attemptId, reasonCodes: reasons }
+    }
+    return { ok: false, httpSent: false, stage: 'pre-record', code: reason, commState: 'denied', attemptId: rec.attemptId, reasonCodes: reasons }
   }
 
   // 最重要の製品境界: ローカルstub宛（127.0.0.1）・固定ダミーBearer以外は一切送信しない
@@ -298,43 +302,52 @@ export async function guardedFetchSend(opts: GuardedFetchOptions): Promise<Guard
   const pinnedIp = dnsCheck.pinnedIp // 常に '127.0.0.1'
 
   const existing = (await pool.query(`select id, outcome from siso.attempts where run_id=$1 order by seq desc limit 1`, [runId])).rows[0] as { id: string; outcome: string } | undefined
-  if (existing && existing.outcome !== 'send_pending') {
-    return { ok: false, httpSent: false, stage: 'dedup', code: 'RUN_ALREADY_HAS_NON_PENDING_ATTEMPT' }
+  if (existing) {
+    const active = existing.outcome === 'send_pending' || existing.outcome === 'dispatch_started'
+    return { ok: false, httpSent: false, stage: 'dedup', code: 'RUN_ALREADY_HAS_NON_PENDING_ATTEMPT', nonInterfering: true, inFlight: active, attemptId: existing.id }
   }
 
-  // (3) 送信前Attempt記録をDB commit（失敗時はHTTP 0・予約全額返却）
-  let attemptId = existing?.id
-  if (!attemptId) {
-    try {
-      attemptId = await withTx(pool, async (tx) => {
-        await tx.query('select pg_advisory_xact_lock(73960, hashtext($1))', [runId])
-        const again = (await tx.query(`select id from siso.attempts where run_id=$1 for update`, [runId])).rows[0] as { id: string } | undefined
-        if (again) return again.id
-        const ins = await tx.query(
-          `insert into siso.attempts (run_id, seq, provider, outcome, cost_cents, result)
-           values ($1,1,$2,'send_pending',$3,$4::text) returning id`,
-          [runId, expected.modelId, expected.estimatedCostCents, JSON.stringify({
-            stage: 'pre_dispatch_record', commState: 'send_pending', modelId: expected.modelId,
-            previewId: expected.previewId, previewDigest: expected.previewDigest,
-            requestBodySha256: partCheck.bodySha, payloadDigest: expected.payloadDigest,
-            providerProfileRevisionId: profRow.id, rightsRevisionIds: expected.rightsRevisionIds,
-            gatewayId: expected.gatewayId, finalProviderId: expected.finalProviderId, policyVersion: pdpRes.policyVersion ?? expected.policyVersion,
-          })],
-        )
-        const id = ins.rows[0].id as string
-        const linked = await linkAttemptToReservationInTx(tx, { runId, attemptId: id })
-        if (!linked.ok) throw new Error('reservation_link_failed_rollback')
-        return id
-      })
-    } catch {
-      await withTx(pool, async (tx) => {
-        const r = await getReservationForRun(tx, runId)
-        if (r && r.state === 'reserved') await transitionCostInTx(tx, { runId, targetCostState: 'released', reason: 'pre_dispatch_record_commit_failed' })
-      }).catch(() => {})
-      return { ok: false, httpSent: false, stage: 'pre-record-commit', code: 'PRE_DISPATCH_RECORD_COMMIT_FAILED' }
-    }
+  // (3) 送信前Attempt記録をDB commit。INSERTに成功したこの呼び出しだけが当該Attemptの送信オーナーになる。
+  let preRecord: { attemptId: string; created: boolean; outcome: string } | undefined
+  try {
+    preRecord = await withTx(pool, async (tx) => {
+      await tx.query('select pg_advisory_xact_lock(73960, hashtext($1))', [runId])
+      const again = (await tx.query(`select id, outcome from siso.attempts where run_id=$1 for update`, [runId])).rows[0] as { id: string; outcome: string } | undefined
+      if (again) return { attemptId: again.id, created: false, outcome: again.outcome }
+      const ins = await tx.query(
+        `insert into siso.attempts (run_id, seq, provider, outcome, cost_cents, result)
+         values ($1,1,$2,'send_pending',$3,$4::text) returning id`,
+        [runId, expected.modelId, expected.estimatedCostCents, JSON.stringify({
+          stage: 'pre_dispatch_record', commState: 'send_pending', modelId: expected.modelId,
+          previewId: expected.previewId, previewDigest: expected.previewDigest,
+          requestBodySha256: partCheck.bodySha, payloadDigest: expected.payloadDigest,
+          providerProfileRevisionId: profRow.id, rightsRevisionIds: expected.rightsRevisionIds,
+          gatewayId: expected.gatewayId, finalProviderId: expected.finalProviderId, policyVersion: pdpRes.policyVersion ?? expected.policyVersion,
+        })],
+      )
+      const id = ins.rows[0].id as string
+      const linked = await linkAttemptToReservationInTx(tx, { runId, attemptId: id })
+      if (!linked.ok) throw new Error('reservation_link_failed_rollback')
+      return { attemptId: id, created: true, outcome: 'send_pending' }
+    })
+  } catch {
+    // INSERTのTxがROLLBACKされている場合でも、他Workerが予約へ別Attemptを紐付け済みなら解放しない
+    await withTx(pool, async (tx) => {
+      const r = await getReservationForRun(tx, runId)
+      if (!r || r.state !== 'reserved') return
+      await lockBudgetAccount(tx, r.budget_id)
+      const locked = (await tx.query(`select state, attempt_id from siso.budget_reservations where run_id=$1 for update`, [runId])).rows[0] as { state: string; attempt_id: string | null } | undefined
+      if (locked?.state === 'reserved' && !locked.attempt_id) {
+        await transitionCostInTx(tx, { runId, targetCostState: 'released', reason: 'pre_dispatch_record_commit_failed' })
+      }
+    }).catch(() => {})
+    return { ok: false, httpSent: false, stage: 'pre-record-commit', code: 'PRE_DISPATCH_RECORD_COMMIT_FAILED' }
   }
-  const targetAttemptId: string = attemptId!
+  if (!preRecord.created) {
+    const active = preRecord.outcome === 'send_pending' || preRecord.outcome === 'dispatch_started'
+    return { ok: false, httpSent: false, stage: 'dedup', code: 'ATTEMPT_ALREADY_CREATED_BY_CONCURRENT_WORKER', nonInterfering: true, inFlight: active, attemptId: preRecord.attemptId }
+  }
+  const targetAttemptId: string = preRecord.attemptId
 
   // (4) dispatch_started へ遷移してcommit（leaseToken発行。Run取消・Preview期限・AUTHを再確認）
   const leaseToken = randomUUID()
@@ -361,7 +374,8 @@ export async function guardedFetchSend(opts: GuardedFetchOptions): Promise<Guard
       return { go: true }
     })
   } catch {
-    return { ok: false, httpSent: false, stage: 'dispatch-cas', code: 'CONCURRENT_DISPATCH_TRANSITION_OR_COMMIT_FAILED' }
+    // CAS競合やcommit失敗時に共有予約を解放すると、進行中の他Workerの送信を0円扱いにしてしまうため非干渉とする
+    return { ok: false, httpSent: false, stage: 'dispatch-cas', code: 'CONCURRENT_DISPATCH_TRANSITION_OR_COMMIT_FAILED', nonInterfering: true, inFlight: true, attemptId: targetAttemptId }
   }
   if (!preDispatch.go) return { ok: false, httpSent: false, stage: 'dispatch-check', code: preDispatch.code }
 
