@@ -218,13 +218,22 @@ export const createEvaluationRunRequestSchema = z.strictObject({
   inputVersion: z.number().int().positive(),
   originalFileId: z.uuid().optional(),
   ocrRunId: z.uuid(),
-  budgetId: z.uuid(),
+  altoArtifactId: z.uuid().optional(),
   display: z.enum(['markers', 'outline']).default('markers'),
   paddingX: z.number().int().min(0).max(200).default(24),
   paddingY: z.number().int().min(0).max(200).default(12),
   targets: z.array(evaluationTargetRequestSchema).min(1).max(50),
 })
 export type CreateEvaluationRunRequest = z.infer<typeof createEvaluationRunRequestSchema>
+
+export const evaluationInputPreviewSchema = z.object({
+  regions: z.array(z.object({
+    id: z.string(),
+    page: z.number(),
+    rect: evaluationRectSchema,
+    text: z.string(),
+  })),
+})
 
 export const publicEvaluationRegionSchema = z.object({
   id: z.string(),

@@ -5,7 +5,7 @@ import { z } from 'zod'
 import type { Database } from '../../../auth/auth'
 import { authorizeSourceReader, readError } from '../../../auth/source-reader'
 import { attempts, artifacts, runs, sources } from '../../../db/schema'
-import { failureCodeFromRun, matchesRelatedQuery, publicManifestFromRunResult } from '../../../evaluation/dto'
+import { failureCodeFromRun, matchesRelatedQuery, ocrRunIdFromRunResult, publicManifestFromRunResult } from '../../../evaluation/dto'
 import { toRunDto } from '../../../runs/dto'
 
 // 評価Run詳細 GET /api/evaluations/runs/:id（Attemptの result・内部送信前記録は返さない）
@@ -35,7 +35,7 @@ export default defineHandler(async (event) => {
   const query = new URL(event.req.url).searchParams
   if (!matchesRelatedQuery(
     { sourceId: query.get('sourceId') ?? undefined, version: query.get('version') ?? undefined, ocrRunId: query.get('ocrRunId') ?? undefined },
-    { sourceId: run.sourceId, version: run.inputVersion, ocrRunId: manifest?.ocrRunId },
+    { sourceId: run.sourceId, version: run.inputVersion, ocrRunId: manifest?.ocrRunId ?? ocrRunIdFromRunResult(run.result) },
   )) {
     return readError('NOT_FOUND', '対象のRunが見つかりません', 404)
   }

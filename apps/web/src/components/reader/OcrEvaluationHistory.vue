@@ -284,7 +284,12 @@ watch([detail, findings, selectedFinding], () => emit('overlay', detail.value?.m
 function selectFromImage(finding: EvaluationFindingEntry) {
   selectedFinding.value = findings.value.find(row => row.id === finding.id && row.regionId === finding.regionId)
 }
-defineExpose({ selectFromImage, canTransferFromResult })
+function refreshRun(id?: string) {
+  if (id) selectedRunId.value = id
+  refresh.value++
+}
+
+defineExpose({ selectFromImage, canTransferFromResult, refreshRun })
 
 watch(refresh, async (_, __, onCleanup) => {
   const request = new AbortController()
@@ -347,9 +352,8 @@ watch([() => selectedRun.value?.artifactId, retryDetail], async ([id], _, onClea
       </StepperRoot>
       <p>
         {{ statusLabel[selectedRun.status] }} · 受付 {{ formatTime(new Date(selectedRun.createdAt)) }}
-        <span v-if="selectedRun.lastAttemptAt"> · 最終試行 {{ formatTime(new Date(selectedRun.lastAttemptAt)) }}</span>
-        · モデル {{ selectedRun.model ?? '記録なし' }} · プロンプト {{ selectedRun.promptVersion ?? '記録なし' }}
       </p>
+      <RouterLink :to="{ query: { ...$route.query, evaluation: selectedRun.id } }">実行履歴の詳細</RouterLink>
       <p v-if="runIsMock(selectedRun)" class="mock-banner" data-testid="mock-run-banner" role="status">{{ MOCK_EVALUATION_BANNER }}</p>
       <p v-if="selectedRun.failureCode">結果コード {{ selectedRun.failureCode }}</p>
       <p v-if="!selectedRun.artifactId" role="status">表示できる評価結果はありません。</p>

@@ -6,10 +6,13 @@ import { CollapsibleContent, CollapsibleRoot, CollapsibleTrigger } from 'reka-ui
 import {
   artifactDetailDtoSchema,
   editorialMarkSchema,
+  evaluationInputPreviewSchema,
+  evaluationRunDetailDtoSchema,
   listArtifactsDtoSchema,
   listSourcesDtoSchema,
+  runDtoSchema,
 } from '@siso-den/shared'
-import type { ArtifactDetailDto, ArtifactDto, EditorialMark, EvaluationArtifactDetailDto, EvaluationFindingEntry, SourceDto } from '@siso-den/shared'
+import type { ArtifactDetailDto, ArtifactDto, CreateEvaluationRunRequest, EditorialMark, EvaluationArtifactDetailDto, EvaluationFindingEntry, EvaluationRunDetailDto, SourceDto } from '@siso-den/shared'
 import OcrTypesetEditor from '../components/reader/OcrTypesetEditor.vue'
 import OcrEvaluationHistory from '../components/reader/OcrEvaluationHistory.vue'
 import OcrOriginalViewer from '../components/reader/OcrOriginalViewer.vue'
@@ -28,7 +31,7 @@ const sources = ref<SourceDto[]>([])
 const userRole = ref<string>()
 const artifacts = ref<ArtifactDto[]>([])
 const detail = ref<ArtifactDetailDto>()
-const leftView = ref<LeftView>('ocr')
+const leftView = ref<LeftView>(route.query.evaluation ? 'image' : 'ocr')
 const historyOpen = ref(false)
 const artifactsOpen = ref(false)
 const copyOcrConfirmOpen = ref(false)
@@ -204,6 +207,159 @@ const previewAlto = computed(() => {
     }
   }
 })
+
+const evaluationLine = ref('')
+const evaluationLines = computed(() => {
+  if (!altoXml.value) return []
+  const xml = new DOMParser().parseFromString(altoXml.value, 'application/xml')
+  return Array.from(xml.getElementsByTagNameNS('*', 'TextLine')).flatMap(line => {
+    const id = line.getAttribute('ID')
+    if (!id) return []
+    const text = Array.from(line.getElementsByTagNameNS('*', 'String')).map(word => word.getAttribute('CONTENT')).filter(Boolean).join(' ')
+    return [{ id, text }]
+  })
+})
+const evaluationTarget = computed(() => evaluationLine.value
+  ? { page: previewPage.value, lineId: evaluationLine.value }
+  : manualRegion.value && { page: manualRegion.value.page, rect: manualRegion.value.rect })
+const evaluationPreview = ref<{ request: CreateEvaluationRunRequest, regions: ReturnType<typeof evaluationInputPreviewSchema.parse>['regions'] }>()
+const evaluationBusy = ref(false)
+const evaluationMessage = ref('')
+const evaluationStartUncertain = ref(false)
+const evaluationRun = ref<EvaluationRunDetailDto>()
+const evaluationRunError = ref('')
+const evaluationCancelling = ref(false)
+const evaluationCancelError = ref('')
+const evaluationRunId = computed(() => typeof route.query.evaluation === 'string' ? route.query.evaluation : undefined)
+const evaluationRunLabels = {
+  pending: '実行待ち', running: '実行中', awaiting_review: '確認待ち', succeeded: '完了',
+  failed: '失敗', cancelled: '取消済み', unknown: '到達不明',
+}
+const evaluationStatus = computed(() => evaluationRun.value?.failureCode === 'transfer_unknown'
+  ? 'unknown' : evaluationRun.value?.run.status)
+const evaluationRunActive = computed(() => evaluationStatus.value === 'pending' || evaluationStatus.value === 'running')
+const pairedRaw = computed(() => artifacts.value.some(row => row.kind === 'ocr_raw'
+  && row.runId === selectedBase.value?.runId && row.outputVersion === selectedBase.value?.outputVersion
+  && row.originalFileId === selectedBase.value?.originalFileId
+  && row.body.inputSha256 === selectedBase.value?.body.inputSha256))
+
+watch([selectedBaseId, previewPage], () => { evaluationLine.value = '' })
+watch(manualRegion, region => { if (region) evaluationLine.value = '' })
+watch(evaluationTarget, () => { evaluationPreview.value = undefined })
+watch(selectedBaseId, () => {
+  evaluationMessage.value = ''
+  evaluationStartUncertain.value = false
+})
+
+async function previewEvaluation() {
+  const base = selectedBase.value
+  if (!base?.runId || !evaluationTarget.value || evaluationBusy.value || !pairedRaw.value) return
+  const target = evaluationTarget.value
+  const request = {
+    inputVersion: base.outputVersion, originalFileId: base.originalFileId ?? undefined,
+    ocrRunId: base.runId, altoArtifactId: base.id, display: 'markers', paddingX: 24, paddingY: 12,
+    targets: [target],
+  } satisfies CreateEvaluationRunRequest
+  evaluationMessage.value = ''
+  evaluationBusy.value = true
+  try {
+    const raw = await ofetch(`/api/sources/${base.sourceId}/evaluation-runs?preview=true`, { method: 'POST', body: request, retry: 0 })
+    if (selectedBase.value?.id === base.id && evaluationTarget.value === target) {
+      evaluationPreview.value = { request, regions: evaluationInputPreviewSchema.parse(raw).regions }
+    }
+  } catch (error) {
+    if (selectedBase.value?.id === base.id) evaluationMessage.value = evaluationErrorMessage(error, '評価対象を確認できませんでした。')
+  } finally {
+    evaluationBusy.value = false
+  }
+}
+
+function evaluationErrorMessage(error: unknown, fallback: string) {
+  return error instanceof FetchError && typeof error.data?.error?.message === 'string' ? error.data.error.message : fallback
+}
+
+async function startEvaluation() {
+  const base = selectedBase.value
+  const request = evaluationPreview.value?.request
+  if (!base || !request || request.altoArtifactId !== base.id || evaluationBusy.value || evaluationStartUncertain.value) return
+  evaluationBusy.value = true
+  evaluationMessage.value = ''
+  try {
+    const raw = await ofetch(`/api/sources/${base.sourceId}/evaluation-runs`, { method: 'POST', body: request, retry: 0 })
+    const run = runDtoSchema.parse(raw)
+    if (selectedBase.value?.id !== base.id) return
+    evaluationPreview.value = undefined
+    await router.replace({ query: { ...route.query, evaluation: run.id } })
+  } catch (error) {
+    if (selectedBase.value?.id !== base.id) return
+    const rejected = error instanceof FetchError && (error.data?.error?.code === 'EVALUATION_BUDGET_UNAVAILABLE'
+      || (error.statusCode && error.statusCode < 500))
+    evaluationStartUncertain.value = !rejected
+    evaluationMessage.value = evaluationStartUncertain.value
+      ? '評価が受け付けられたか確認できません。再送せず、評価履歴から該当する実行を確認してください。'
+      : evaluationErrorMessage(error, '評価を開始できませんでした。')
+    if (evaluationStartUncertain.value) evaluationHistory.value?.refreshRun()
+  } finally {
+    evaluationBusy.value = false
+  }
+}
+
+const retryEvaluationRun = ref(0)
+watch([evaluationRunId, selectedBase, retryEvaluationRun], ([id, base], _, onCleanup) => {
+  evaluationRun.value = undefined
+  evaluationRunError.value = ''
+  if (!id || !base?.runId) return
+  const path = `/api/evaluations/runs/${encodeURIComponent(id)}`
+  const query = { sourceId: base.sourceId, version: base.outputVersion, ocrRunId: base.runId }
+  const request = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  onCleanup(() => { request.abort(); clearTimeout(timer) })
+  async function poll() {
+    try {
+      const raw = await ofetch(path, { query, retry: 0, cache: 'no-store', signal: request.signal })
+      const detail = evaluationRunDetailDtoSchema.parse(raw)
+      if (request.signal.aborted) return
+      evaluationRun.value = detail
+      evaluationRunError.value = ''
+      if (!evaluationRunActive.value) {
+        evaluationHistory.value?.refreshRun(id)
+        return
+      }
+    } catch (error) {
+      if (request.signal.aborted) return
+      if (error instanceof FetchError && [401, 403, 404].includes(error.statusCode ?? 0)) {
+        evaluationRun.value = undefined
+        evaluationRunError.value = 'このOCR成果の評価実行を取得できません。'
+        return
+      }
+      evaluationRunError.value = '状態を取得できません。再取得しています。'
+    }
+    timer = setTimeout(() => { void poll() }, 1500)
+  }
+  void poll()
+}, { immediate: true })
+watch(evaluationRunId, id => {
+  evaluationCancelError.value = ''
+  if (id) {
+    evaluationVisible.value = true
+    mobilePane.value = 'evaluation'
+  }
+})
+
+async function cancelEvaluation() {
+  const id = evaluationRunId.value
+  if (!id || !evaluationRunActive.value || evaluationCancelling.value) return
+  evaluationCancelError.value = ''
+  evaluationCancelling.value = true
+  try {
+    await ofetch(`/api/runs/${encodeURIComponent(id)}/cancel`, { method: 'POST', retry: 0 })
+  } catch (error) {
+    if (evaluationRunId.value === id) evaluationCancelError.value = evaluationErrorMessage(error, '取消を確認できませんでした。')
+  } finally {
+    evaluationCancelling.value = false
+    if (evaluationRunId.value === id) retryEvaluationRun.value++
+  }
+}
 
 function updateEvaluationOverlay(manifest: typeof evaluationManifest.value, findings: EvaluationFindingEntry[], selected?: EvaluationFindingEntry) {
   evaluationManifest.value = manifest
@@ -923,6 +1079,25 @@ onBeforeUnmount(() => {
               :style="{ '--evaluation-width': evaluationWidth + '%', '--editor-width': editorWidth + '%' }"
             >
               <div class="pane evaluation-pane">
+                <section v-if="evaluationRunId" aria-label="評価の実行状態">
+                  <h2>実行履歴の詳細</h2>
+                  <p v-if="evaluationRunError" role="alert">{{ evaluationRunError }}</p>
+                  <p v-if="evaluationCancelError" role="alert">{{ evaluationCancelError }}</p>
+                  <p v-if="evaluationStatus" role="status">{{ evaluationRunLabels[evaluationStatus] }}</p>
+                  <p v-else-if="!evaluationRunError" role="status">実行状態を取得中です。</p>
+                  <template v-if="evaluationRun">
+                    <p v-if="evaluationRun.failureCode">結果コード {{ evaluationRun.failureCode }}</p>
+                    <p v-else-if="evaluationStatus === 'cancelled'">取消操作により実行を終了しました。</p>
+                    <p v-if="evaluationStatus === 'unknown'">この実行は自動で再開されません。</p>
+                    <button v-if="evaluationRunActive && canEditOnSource" type="button" :disabled="evaluationCancelling" @click="cancelEvaluation">評価を取り消す</button>
+                    <ul v-if="evaluationRun.attempts.length">
+                      <li v-for="attempt in evaluationRun.attempts" :key="attempt.id">
+                        試行 {{ attempt.seq }} · {{ attempt.provider }} · {{ attempt.outcome }} · Usage {{ attempt.usageUnits }} · 費用記録 {{ attempt.costCents }} セント
+                      </li>
+                    </ul>
+                  </template>
+                  <RouterLink :to="{ query: { ...$route.query, evaluation: undefined } }">実行履歴の詳細を閉じる</RouterLink>
+                </section>
                 <OcrEvaluationHistory
                   :can-review="canEditOnSource"
                   v-if="selectedBase.runId && selectedBase.sourceId === sourceId"
@@ -988,6 +1163,30 @@ onBeforeUnmount(() => {
                     @marker="selectMarker"
                   />
                   <p v-else>原典画像の情報がありません。</p>
+                  <section v-if="canEditOnSource && pairedRaw" aria-label="OCR評価の開始">
+                    <label v-if="evaluationLines.length">
+                      ALTO行
+                      <select v-model="evaluationLine" :disabled="evaluationBusy">
+                        <option value="">原典上の矩形を使う</option>
+                        <option v-for="line in evaluationLines" :key="line.id" :value="line.id">{{ line.id }} {{ line.text }}</option>
+                      </select>
+                    </label>
+                    <button type="button" :disabled="!evaluationTarget || evaluationBusy || evaluationStartUncertain" @click="previewEvaluation">評価対象を確認する</button>
+                    <p v-if="evaluationBusy" role="status">評価入力を準備しています。</p>
+                    <p v-if="evaluationMessage" role="alert">{{ evaluationMessage }}</p>
+                    <div v-if="evaluationPreview" role="region" aria-label="評価開始前の確認">
+                      <h3>評価開始前の確認</h3>
+                      <p>ローカルモックで評価します。</p>
+                      <ul>
+                        <li v-for="region in evaluationPreview.regions" :key="region.id">
+                          {{ region.page }}ページ · {{ region.rect.join(', ') }} px
+                          <p>{{ region.text || '対象領域にOCR文字列がありません。' }}</p>
+                        </li>
+                      </ul>
+                      <button type="button" :disabled="evaluationBusy || evaluationStartUncertain" @click="startEvaluation">評価を開始する</button>
+                      <button type="button" :disabled="evaluationBusy" @click="evaluationPreview = undefined">選択に戻る</button>
+                    </div>
+                  </section>
                 </div>
 
                 <div v-if="leftView === 'xml'" class="xml-body">

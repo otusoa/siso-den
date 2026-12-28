@@ -1,13 +1,8 @@
-import type { Pool } from 'pg'
 import type { EvaluationCallResult, EvaluationMockBoundary } from '../../worker/evaluation-task.ts'
 import { sha256Hex } from '../manifest.ts'
-import type { BudgetLedgerOptions } from './budget-ledger.ts'
-import { createBudgetLedger } from './budget-ledger.ts'
 import { estimateRequestCostUsd, usdToReservedCents } from './common.ts'
-import { loadBudgetEnvConfig, loadProviderSettings } from './config.ts'
 import type { ProviderSettings } from './config.ts'
-import { createOpenAICompatibleAdapter } from './openai-compatible.ts'
-import type { BudgetHooks, ProviderAdapter, ProviderCallInput, ProviderImage, ProviderKind } from './types.ts'
+import type { BudgetHooks, ProviderAdapter, ProviderCallInput, ProviderImage } from './types.ts'
 
 export const PRODUCT_EVAL_PROMPT_VERSION = 'ocr-eval-provider-product-v1'
 
@@ -39,7 +34,7 @@ export type RealBoundaryOptions = {
   settings: ProviderSettings
   budgetHooks: BudgetHooks
   maxRequestCents: number
-  // AI-H 実送信の明示有効化（環境変数 SISO_EVALUATION_REAL_SEND_ENABLED=true またはテスト/比較での明示指定）
+  // 独立したQA検証経路での実送信の明示有効化。
   realSendEnabled: boolean
   // 送信許諾のある合成史料 sourceId 一覧。allowAllSourcesForTest を明示しない限り空なら全拒否（Default Deny）
   allowedSourceIds?: number[]
@@ -180,37 +175,4 @@ export function createProviderEvaluationBoundary(options: RealBoundaryOptions): 
       return 'lost'
     },
   }
-}
-
-// Worker（worker/index.ts）用: 環境変数から設定・DB予算台帳・共通アダプターを組み立てる。
-// 設定不足でも例外でWorker全体を落とさず、maySend=false の Fail-Closed 境界として返す設計とする。
-export function createWorkerRealBoundary(kind: ProviderKind, pool: Pool, env: Record<string, string | undefined> = process.env) {
-  const settings = loadProviderSettings(kind, env)
-  const budgetEnv = loadBudgetEnvConfig(env)
-  const budgetConfig = {
-    globalLimitCents: budgetEnv.globalLimitCents,
-    providerLimitCents: budgetEnv.providerLimitCents[kind],
-    maxRequestCents: budgetEnv.maxRequestCents,
-    maxRequests: budgetEnv.maxRequests,
-  }
-  const adapter = createOpenAICompatibleAdapter(kind, settings)
-  // 実行回数上限は予算台帳と同じDB行（counter行）で永続的・跨プロセスに管理する
-  const ledgerOptions: BudgetLedgerOptions = { kind, config: budgetConfig }
-  const ledger = createBudgetLedger(ledgerOptions)
-  const allowedSourceIds = (env.SISO_EVALUATION_ALLOWED_SOURCE_IDS ?? '')
-    .split(',').map(s => Number(s.trim())).filter(n => Number.isSafeInteger(n) && n > 0)
-
-  return createProviderEvaluationBoundary({
-    adapter,
-    settings,
-    budgetHooks: {
-      providerKey: `${kind}@${settings.modelId ?? 'unset'}`,
-      config: budgetConfig,
-      reserveInTx: ledger.reserveInTx,
-      settleInTx: ledger.settleInTx,
-    },
-    maxRequestCents: budgetConfig.maxRequestCents,
-    realSendEnabled: env.SISO_EVALUATION_REAL_SEND_ENABLED === 'true',
-    allowedSourceIds,
-  })
 }

@@ -32,6 +32,7 @@ export const buildInputRequestSchema = z.strictObject({
   inputVersion: z.number().int().positive(),
   originalFileId: z.uuid().optional(),
   ocrRunId: z.uuid(),
+  altoArtifactId: z.uuid().optional(),
   budgetId: z.uuid(),
   display: z.enum(['markers', 'outline']).default('markers'),
   paddingX: z.number().int().min(0).max(200).default(24),
@@ -124,6 +125,9 @@ export async function buildEvaluationInput(
   }
   const raw = raws[0]
   const alto = altos[0]
+  if (input.altoArtifactId && alto.id !== input.altoArtifactId) {
+    throw new EvaluationError(400, 'INVALID_OCR_ARTIFACTS', '選択したALTOがOCR Runと一致しません')
+  }
   if (raw.body.inputOriginalFileId !== original.id || alto.body.inputOriginalFileId !== original.id ||
       raw.body.inputSha256 !== original.sha256 || alto.body.inputSha256 !== original.sha256) {
     throw new EvaluationError(400, 'INVALID_ORIGINAL', 'OCR成果が参照する原典・ハッシュが一致しません')

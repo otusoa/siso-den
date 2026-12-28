@@ -39,6 +39,15 @@ export function failureCodeFromRun(runStatus: string, result: string | null): st
   return result && /^[a-z_]{1,64}$/.test(result) ? result : null
 }
 
+export function ocrRunIdFromRunResult(result: string | null): string | undefined {
+  try {
+    const id: unknown = JSON.parse(result ?? 'null')?.ocrRunId
+    return typeof id === 'string' ? id : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export function buildEvaluationArtifactDetail(input: {
   artifact: { id: string; runId: string | null; sourceId: number; outputVersion: number; seq: number; kind: string; createdAt: Date }
   body: unknown

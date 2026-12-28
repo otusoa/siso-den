@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, execFileSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -232,6 +232,7 @@ out.joinpath('fixture.json').write_text(json.dumps({
   const origin = `http://127.0.0.1:${port}`
   const authSecret = 'qa07-local-test-secret-key-0123456789abcdef'
   const roleAppUrl = `${roleUrl.toString()}?options=${encodeURIComponent('-c role=siso_app')}`
+  const budgetId = randomUUID()
   viteProcess = spawn(process.execPath, [join(webRoot, 'node_modules', 'vite', 'bin', 'vite.js'), '--host', '127.0.0.1', '--port', String(port), '--strictPort', '--bypass-lock'], {
     cwd: webRoot,
     env: {
@@ -242,6 +243,7 @@ out.joinpath('fixture.json').write_text(json.dumps({
       USERPROFILE: process.env.USERPROFILE,
       NODE_ENV: 'development',
       SISO_DATABASE_URL: roleAppUrl,
+      SISO_C1_EVALUATION_BUDGET_ID: budgetId,
       SISO_AUTH_ORIGIN: origin,
       SISO_AUTH_SECRET: authSecret,
       SISO_STORAGE_ROOT: storageRoot,
@@ -351,9 +353,10 @@ out.joinpath('fixture.json').write_text(json.dumps({
   const memberSource = await seedOcrSource('一般史料M', 'member')
   const octetPdfSource = await seedOcrSource('拡張子判定史料', 'researcher', { filename: 'sample.PDF', mimeType: 'application/octet-stream' })
 
-  const budgetId = (await adminPool.query<{ id: string }>(
-    "insert into siso.budgets (label, limit_cents) values ('QA-07 mock budget', 500) returning id",
-  )).rows[0].id
+  const initialRequest = { inputVersion: 1, ocrRunId: main.ocrRunId, targets: [{ page: 1, lineId: 'line_1' }] }
+  assert.equal((await post(`/api/sources/${main.sourceId}/evaluation-runs`, initialRequest, researcher.cookie)).status, 503)
+  await adminPool.query("insert into siso.budgets (id, label, limit_cents) values ($1, 'QA-07 mock budget', 500)", [budgetId])
+  assert.equal((await post(`/api/sources/${main.sourceId}/evaluation-runs`, { ...initialRequest, budgetId }, researcher.cookie)).status, 400)
 
   // モックProvider境界（制御可能・実通信なし）
   const mockCalls: { payload: string; transferId: string }[] = []
@@ -436,32 +439,173 @@ out.joinpath('fixture.json').write_text(json.dumps({
 
   const shared = { runId: '', artifactId: '' }
 
+  await t.test('C1の製品Workerは実Provider設定が揃っていてもHTTPを呼ばない', async () => {
+    await workerRunner!.stop()
+    workerRunner = undefined
+    const fetchGuard = encodeURIComponent(`globalThis.fetch = async () => {
+      process.stderr.write('UNEXPECTED_PROVIDER_HTTP\\n')
+      throw new Error('unexpected_provider_http')
+    }`)
+    const productWorker = spawn(process.execPath, [
+      '--experimental-transform-types',
+      '--import', `data:text/javascript,${fetchGuard}`,
+      fileURLToPath(new URL('../worker/index.ts', import.meta.url)),
+    ], {
+      env: {
+        ...process.env,
+        SISO_WORKER_DATABASE_URL: adminUrl,
+        SISO_WORKER_TASK_DATABASE_URL: roleAppUrl,
+        SISO_WORKER_SCHEMA: 'graphile_worker',
+        SISO_WORKER_APPLY_MIGRATIONS: 'false',
+        SISO_STORAGE_ROOT: storageRoot,
+        SISO_EVALUATION_MOCK_ENABLED: 'true',
+        SISO_EVALUATION_MOCK_COST_CENTS: '1',
+        SISO_EVALUATION_PROVIDER: 'moonshot',
+        SISO_EVALUATION_REAL_SEND_ENABLED: 'true',
+        SISO_EVALUATION_ALLOWED_SOURCE_IDS: String(main.sourceId),
+        MOONSHOT_API_KEY: 'c1-test-key',
+        MOONSHOT_MODEL: 'c1-test-model',
+        MOONSHOT_BASE_URL: 'https://api.moonshot.ai/v1',
+        MOONSHOT_BUDGET_USD: '1',
+        SISO_QA08_TOTAL_BUDGET_USD: '1',
+      },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    })
+    let workerErrors = ''
+    productWorker.stderr?.on('data', chunk => { workerErrors += String(chunk) })
+    const closed = new Promise<void>(resolve => productWorker.once('close', () => resolve()))
+    try {
+      const response = await post(`/api/sources/${main.sourceId}/evaluation-runs`, {
+        inputVersion: 1, ocrRunId: main.ocrRunId,
+        targets: [{ page: 1, lineId: 'line_1' }],
+      }, researcher.cookie)
+      assert.equal(response.status, 201)
+      const detail = await waitRunSucceeded((response.body as { id: string }).id)
+      const persisted = await adminPool.query('select budget_id from siso.runs where id = $1', [detail.run.id])
+      assert.equal(persisted.rows[0]?.budget_id, budgetId)
+      assert.equal(detail.attempts.length, 1)
+      assert.equal(detail.attempts[0]?.provider, 'local-evaluation-mock@v1')
+      assert.equal(detail.evaluationArtifactIds.length, 1)
+      if (process.env.SISO_QA07_BROWSER === '1') {
+        const series = await seedOcrSource('C1 ブラウザ評価', 'researcher')
+        const snapshot = async () => (await adminPool.query(
+          "select id, body from siso.artifacts where source_id = $1 and kind in ('ocr_raw', 'ocr_alto') order by seq",
+          [series.sourceId],
+        )).rows
+        const before = await snapshot()
+        const original = async () => {
+          const response = await fetch(`${origin}/api/sources/${series.sourceId}/originals/${series.originalFileId}`,
+            { headers: { cookie: researcher.cookie } })
+          assert.equal(response.status, 200)
+          return createHash('sha256').update(Buffer.from(await response.arrayBuffer())).digest('hex')
+        }
+        const beforeOriginal = await original()
+        const { chromium } = createRequire(join(webRoot, 'package.json'))('playwright-core')
+        const browser = await chromium.launch({ channel: 'msedge', headless: true })
+        try {
+          const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+          page.setDefaultTimeout(30_000)
+          await page.context().addCookies(researcher.cookie.split('; ').map(pair => {
+            const split = pair.indexOf('=')
+            return { name: pair.slice(0, split), value: pair.slice(split + 1), url: origin }
+          }))
+          let externalRequests = 0
+          let startRequests = 0
+          let interruptStatus = true
+          await page.route('**/*', async (route: {
+            request(): { url(): string, method(): string }
+            abort(): Promise<void>
+            continue(): Promise<void>
+          }) => {
+            const url = new URL(route.request().url())
+            if (url.origin !== origin) {
+              externalRequests++
+              await route.abort()
+              return
+            }
+            if (route.request().method() === 'POST' && url.pathname.endsWith('/evaluation-runs') && !url.search) startRequests++
+            if (interruptStatus && url.pathname.startsWith('/api/evaluations/runs/')) {
+              interruptStatus = false
+              await route.abort()
+              return
+            }
+            await route.continue()
+          })
+          await page.goto(`${origin}/ocr-review?id=${series.sourceId}`)
+          const chooseTarget = async () => {
+            await page.getByRole('button', { name: '原典画像', exact: true }).click()
+            await page.getByLabel('ALTO行').selectOption('line_1')
+            await page.getByRole('button', { name: '評価対象を確認する' }).click()
+            await page.getByRole('region', { name: '評価開始前の確認' }).getByText('葛字', { exact: false }).waitFor()
+          }
+          await chooseTarget()
+          await page.getByRole('button', { name: '評価を開始する' }).click()
+          const progress = page.getByRole('region', { name: '評価の実行状態' })
+          await progress.getByText('状態を取得できません。再取得しています。').waitFor()
+          await progress.getByText('完了', { exact: true }).waitFor()
+          await page.reload()
+          await progress.getByText('完了', { exact: true }).waitFor()
+          await page.getByLabel('所見一覧').getByRole('button').first().click()
+          await page.getByText('AIの根拠', { exact: true }).waitFor()
+          await page.getByTestId('confirm-next-button').click()
+          await page.getByLabel('所見一覧').getByRole('button', { name: /確認済み/ }).waitFor()
+          const editor = page.locator('.ocr-editor-content .ProseMirror')
+          await editor.focus()
+          await page.keyboard.insertText('校訂確認')
+          const saved = page.waitForResponse((response: { url(): string, status(): number }) =>
+            response.url().endsWith('/revisions') && response.status() === 201)
+          await page.getByTestId('save-button').click()
+          await saved
+          assert.deepEqual(await snapshot(), before)
+          assert.equal(await original(), beforeOriginal)
+
+          productWorker.kill()
+          await closed
+          await chooseTarget()
+          await page.getByRole('button', { name: '評価を開始する' }).click()
+          await progress.getByText('実行待ち', { exact: true }).waitFor()
+          await progress.getByRole('button', { name: '評価を取り消す' }).click()
+          await progress.getByText('取消済み', { exact: true }).waitFor()
+          assert.equal(startRequests, 2)
+          assert.equal(externalRequests, 0)
+        } finally {
+          await browser.close()
+        }
+      }
+    } finally {
+      productWorker.kill()
+      await closed
+      workerRunner = await startRunner()
+    }
+    assert.doesNotMatch(workerErrors, /UNEXPECTED_PROVIDER_HTTP/)
+  })
+
   await t.test('入力生成→制限ロールJob登録→Graphile Worker→HTTP取得の一貫経路', async () => {
     // クライアントの画像・文字列の直接指定は拒否する
     const forged = await post(`/api/sources/${main.sourceId}/evaluation-runs`, {
-      inputVersion: 1, ocrRunId: main.ocrRunId, budgetId,
+      inputVersion: 1, ocrRunId: main.ocrRunId,
       targets: [{ lineId: 'line_1', imageBase64: 'YQ==', text: '偽装' }],
     }, researcher.cookie)
     assert.equal(forged.status, 400)
 
     // 別版の inputVersion、別史料の OCR Run は拒否
     assert.equal((await post(`/api/sources/${main.sourceId}/evaluation-runs`, {
-      inputVersion: 2, ocrRunId: main.ocrRunId, budgetId, targets: [{ page: 1, lineId: 'line_1' }],
+      inputVersion: 2, ocrRunId: main.ocrRunId, targets: [{ page: 1, lineId: 'line_1' }],
     }, researcher.cookie)).status, 404)
     assert.equal((await post(`/api/sources/${main.sourceId}/evaluation-runs`, {
-      inputVersion: 1, ocrRunId: privateSource.ocrRunId, budgetId, targets: [{ page: 1, lineId: 'line_1' }],
+      inputVersion: 1, ocrRunId: privateSource.ocrRunId, targets: [{ page: 1, lineId: 'line_1' }],
     }, researcher.cookie)).status, 404)
     // 範囲外矩形・存在しない行の拒否
     assert.equal((await post(`/api/sources/${main.sourceId}/evaluation-runs`, {
-      inputVersion: 1, ocrRunId: main.ocrRunId, budgetId, targets: [{ page: 1, rect: [280, 380, 50, 50] }],
+      inputVersion: 1, ocrRunId: main.ocrRunId, targets: [{ page: 1, rect: [280, 380, 50, 50] }],
     }, researcher.cookie)).status, 400)
     assert.equal((await post(`/api/sources/${main.sourceId}/evaluation-runs`, {
-      inputVersion: 1, ocrRunId: main.ocrRunId, budgetId, targets: [{ page: 1, lineId: 'line_999' }],
+      inputVersion: 1, ocrRunId: main.ocrRunId, targets: [{ page: 1, lineId: 'line_999' }],
     }, researcher.cookie)).status, 400)
 
     // 正常起動（HTTP 201）→ Run と Job の同一Tx登録（payload は runId のみ）
     const created = await post(`/api/sources/${main.sourceId}/evaluation-runs`, {
-      inputVersion: 1, ocrRunId: main.ocrRunId, budgetId, display: 'markers',
+      inputVersion: 1, ocrRunId: main.ocrRunId, display: 'markers',
       targets: [
         { id: 'target_line', page: 1, lineId: 'line_1' },
         { id: 'target_missing', page: 1, rect: [150, 200, 40, 30] },
@@ -545,7 +689,7 @@ out.joinpath('fixture.json').write_text(json.dumps({
     ]) assert.equal((await api(wrong, {}, researcher.cookie)).status, 404)
     assert.equal((await artifactDetail(shared.artifactId, `?altoArtifactId=${memberSource.altoId}`)).status, 404)
     const memberVisibleRun = await post(`/api/sources/${memberSource.sourceId}/evaluation-runs`, {
-      inputVersion: 1, ocrRunId: memberSource.ocrRunId, budgetId,
+      inputVersion: 1, ocrRunId: memberSource.ocrRunId,
       targets: [{ id: 'target_line', page: 1, lineId: 'line_1' }],
     }, researcher.cookie)
     assert.equal(memberVisibleRun.status, 201)
@@ -564,14 +708,14 @@ out.joinpath('fixture.json').write_text(json.dumps({
     assert.equal((await runDetail(runId, '')).status, 401)
     assert.equal((await artifactDetail(artifactId, '', '')).status, 401)
     assert.equal((await post(`/api/sources/${main.sourceId}/evaluation-runs`, {
-      inputVersion: 1, ocrRunId: main.ocrRunId, budgetId, targets: [{ lineId: 'line_1' }],
+      inputVersion: 1, ocrRunId: main.ocrRunId, targets: [{ lineId: 'line_1' }],
     }, '')).status, 401)
 
     // member は researcher 限定史料を閲覧できない（404）、member可視の史料では実行権限がなく403
     assert.equal((await artifactDetail(artifactId, '', member.cookie)).status, 404)
     assert.equal((await runDetail(runId, member.cookie)).status, 404)
     assert.equal((await post(`/api/sources/${memberSource.sourceId}/evaluation-runs`, {
-      inputVersion: 1, ocrRunId: memberSource.ocrRunId, budgetId, targets: [{ lineId: 'line_1' }],
+      inputVersion: 1, ocrRunId: memberSource.ocrRunId, targets: [{ lineId: 'line_1' }],
     }, member.cookie)).status, 403)
 
     // 別版・別OCR Run・別史料をクエリで参照する拒否
@@ -588,7 +732,7 @@ out.joinpath('fixture.json').write_text(json.dumps({
 
     // 別史料（オーナー限定B）の評価成果をownerは取得でき、researcherは取得できない
     const privateRun = await post(`/api/sources/${privateSource.sourceId}/evaluation-runs`, {
-      inputVersion: 1, ocrRunId: privateSource.ocrRunId, budgetId, targets: [{ page: 1, lineId: 'line_1' }],
+      inputVersion: 1, ocrRunId: privateSource.ocrRunId, targets: [{ page: 1, lineId: 'line_1' }],
     }, owner.cookie)
     assert.equal(privateRun.status, 201)
     const privateDone = await waitRunSucceeded((privateRun.body as { id: string }).id, owner.cookie)
@@ -625,9 +769,9 @@ out.joinpath('fixture.json').write_text(json.dumps({
     const runState = async (runId: string) => (await adminPool.query<{ status: string; result: string | null }>(
       'select status, result from siso.runs where id = $1', [runId],
     )).rows[0]
-    const startViaHttp = async (userCookie = researcher.cookie, targetBudget = budgetId) => {
+    const startViaHttp = async (userCookie = researcher.cookie) => {
       const res = await post(`/api/sources/${main.sourceId}/evaluation-runs`, {
-        inputVersion: 1, ocrRunId: main.ocrRunId, budgetId: targetBudget,
+        inputVersion: 1, ocrRunId: main.ocrRunId,
         targets: [{ id: 'target_line', page: 1, lineId: 'line_1' }],
       }, userCookie)
       assert.equal(res.status, 201, JSON.stringify(res.body))
@@ -731,7 +875,7 @@ out.joinpath('fixture.json').write_text(json.dumps({
 
     // 5c. ファイル名の .pdf（大文字含む）と application/octet-stream でも既存OCRと同じPDFとして処理する
     const octetRun = await post(`/api/sources/${octetPdfSource.sourceId}/evaluation-runs`, {
-      inputVersion: 1, ocrRunId: octetPdfSource.ocrRunId, budgetId,
+      inputVersion: 1, ocrRunId: octetPdfSource.ocrRunId,
       targets: [{ id: 'target_line', page: 1, lineId: 'line_1' }],
     }, researcher.cookie)
     assert.equal(octetRun.status, 201, JSON.stringify(octetRun.body))
@@ -740,12 +884,11 @@ out.joinpath('fixture.json').write_text(json.dumps({
     assert.equal(await artifactCount((octetRun.body as { id: string }).id), '1')
 
     // 6. 予算不足（残枠 < mock費用）ではモック呼出し0件
-    const tinyBudget = (await adminPool.query<{ id: string }>(
-      "insert into siso.budgets (label, limit_cents) values ('tiny', 2) returning id",
-    )).rows[0].id
-    const poorRun = await startViaHttp(researcher.cookie, tinyBudget)
+    await adminPool.query('update siso.budgets set limit_cents = used_cents + 2 where id = $1', [budgetId])
+    const poorRun = await startViaHttp()
     const callsBeforePoor = mockCalls.length
     await runTask(poorRun)
+    await adminPool.query('update siso.budgets set limit_cents = 500 where id = $1', [budgetId])
     assert.equal(failureCodeFromRun('failed', (await runState(poorRun)).result), 'budget_denied')
     assert.equal(mockCalls.length, callsBeforePoor)
     const failedHistory = await api(historyPath(main), {}, researcher.cookie)
@@ -930,7 +1073,25 @@ out.joinpath('fixture.json').write_text(json.dumps({
       let markSlowStarted!: () => void
       const slowStarted = new Promise<void>(resolve => { markSlowStarted = resolve })
       const waitSlow = new Promise<void>(resolve => { releaseSlow = resolve })
-      // 両方とも実API応答を使い、先に選んだ評価の応答だけを遅らせる。
+      // 試験用に出所が確認済みの成果を表現し、転記操作を検証する。実Providerには送信しない。
+      type FixtureRoute = {
+        fetch(): Promise<{ json(): Promise<Record<string, unknown>> }>
+        fulfill(options: { json: unknown }): Promise<void>
+      }
+      await page.route(/\/api\/sources\/\d+\/evaluation-runs\?/, async (route: FixtureRoute) => {
+        const body = await (await route.fetch()).json()
+        const runs = body.runs as { id: string, artifactId: string | null }[]
+        await route.fulfill({ json: {
+          ...body, runs: runs.map(row => row.artifactId === next!.artifactId
+            ? { ...row, model: 'verified-fixture-model', promptVersion: 'verified-fixture-v1' }
+            : row),
+        } })
+      })
+      await page.route(new RegExp(`/api/evaluations/artifacts/${next!.artifactId}(?:\\?|$)`), async (route: FixtureRoute) => {
+        const body = await (await route.fetch()).json()
+        await route.fulfill({ json: { ...body, manifest: { ...body.manifest as object, promptVersion: 'verified-fixture-v1' } } })
+      })
+      // 先に選んだ評価の実API応答だけを遅らせる。
       const slowResponse = (await artifactDetail(slow!.artifactId)).body
       await page.route(new RegExp(`/api/evaluations/artifacts/${slow!.artifactId}(?:\\?|$)`), async (route: {
         fulfill: (options: { json: unknown }) => Promise<void>
@@ -1133,8 +1294,23 @@ out.joinpath('fixture.json').write_text(json.dumps({
       await mobile.getByRole('button', { name: '校訂', exact: true }).click()
       const editor = page.locator('.ocr-editor-content .ProseMirror')
       await editor.fill('前後')
-      await editor.press('Home')
-      await editor.press('Shift+ArrowRight')
+      // 縦書きでのキー移動方向に依存せず、対象の文字を選択する。
+      const selectEditorText = async (character: string) => editor.evaluate((root: HTMLElement, target: string) => {
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const offset = node.textContent?.indexOf(target) ?? -1
+          if (offset < 0) continue
+          const range = document.createRange()
+          range.setStart(node, offset)
+          range.setEnd(node, offset + target.length)
+          const selection = window.getSelection()!
+          selection.removeAllRanges()
+          selection.addRange(range)
+          return
+        }
+        throw new Error('選択対象の文字がありません')
+      }, character)
+      await selectEditorText('前')
       await page.getByTestId('mark-ruby').click()
       await page.getByLabel('「前」の読み').fill('まえ')
       await page.getByRole('button', { name: '付ける', exact: true }).click()
@@ -1144,8 +1320,7 @@ out.joinpath('fixture.json').write_text(json.dumps({
       await page.getByText(/ルビと重なっています/).waitFor()
       await mobile.getByRole('button', { name: '校訂', exact: true }).click()
       assert.equal(await editor.locator('.siso-ruby-base').textContent(), '前')
-      await editor.press('End')
-      await editor.press('Shift+ArrowLeft')
+      await selectEditorText('後')
       await mobile.getByRole('button', { name: '評価', exact: true }).click()
       await candidate.click()
       await page.getByText('読み候補を校訂欄に転記しました。').waitFor()
@@ -1165,6 +1340,9 @@ out.joinpath('fixture.json').write_text(json.dumps({
       assert.equal(await editor.textContent(), '前まえ舊葛󠄀\r\n字舊葛󠄀\r\n字')
       await page.getByRole('button', { name: '元に戻す', exact: true }).click()
       assert.equal(await editor.textContent(), '前まえ舊葛󠄀\r\n字')
+      await selectEditorText('前')
+      await page.getByRole('button', { name: '注釈解除', exact: true }).click()
+      await editor.locator('.siso-ruby-base').waitFor({ state: 'detached' })
       await editor.fill('統合検証の校訂本文')
       await page.getByRole('button', { name: '基礎OCRとの違い' }).click()
       await page.getByTestId('draft-diff-content').waitFor()
