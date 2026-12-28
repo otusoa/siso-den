@@ -47,6 +47,7 @@ C1の `POST /api/sources/:id/evaluation-runs`・`ocr:evaluate` Task・`ocr_evalu
 - マイグレーション・権限の適用順序: `drizzle-kit migrate` → `src/db/c2-transfer.sql` → `src/db/permissions.sql` → Graphileスキーマ適用 → `register-ocr-job.sql`・`register-c2-job.sql`（C2ジョブ登録関数はWorker起動時にも自動適用されます）。
 - 実行環境: 予算枠はラベル `c2:transfer:budget` の行を管理者が事前作成して `limit_cents` を設定します（任意UUIDで固定する場合は `SISO_C2_TRANSFER_BUDGET_ID` をその行に指定。アプリは `limit_cents` を上書きしません）。Workerの物理接続先は `SISO_C2_LOCAL_STUB_URL`（`http://127.0.0.1:<port>` のみ受理）で、未設定・外部URL・`SISO_C2_REAL_PROVIDER_ENABLED` 設定時はすべてFail-Closedで拒否します。認証ヘッダーは固定ダミー値のみで、実Provider APIキーは読み込みません。
 - Lease・並行実行・定期回収: 送信前AttemptのINSERTを行った実行だけがそのAttemptの送信オーナーとなり、他Workerが所有する `send_pending`／`dispatch_started` の有効leaseには触れず共有予約も解放しません（予約を0円解放するのは未送信が確定した場合のみ。`dispatch_started` 以降のlease失効は `unknown`＋`uncertain` 保守確保です）。実効leaseはHTTPタイムアウト＋5秒を下限とします。`inFlight` を検知した `c2:transfer` は lease 残存時間後の確認ジョブを `jobKey=c2-transfer-followup:<runId>` でRunごと1件に集約して登録し、Graphileの既存cron（`crontab` の `c2:reap-leases`、1分ごと・`jobKey=c2-reap-leases`）が期限切れAttemptを定期的に回収します（ともにHTTP再送はしません）。
+- 成果確定と取消: 既存Runの更新はRun行からロックし、C2取消と予約処理は同じトランザクションで確定します。応答受信後は60秒と実効送信リースの長い方を成果確定リースに使い、失効後に未精算の予約が残っていれば `uncertain` へ移します。DBトランザクションは `COMMIT` 試行前の `40P01` または `40001` に限り、初回を含め最大3回実行します。
 - 検証: 新規Unit/IntegrationテストはVitest（`apps/server/vitest.c2.config.mjs`・`vitest.c2-integration.config.mjs`）。製品E2Eは隔離DB・ロールを自動作成・削除する `node --experimental-transform-types test/c2-external-transfer-e2e.mjs`（実Nitro HTTP・Playwrightブラウザ・ローカルstubを使用）です。
 
 ## 第1期再設計の基盤PoC

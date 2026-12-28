@@ -13,7 +13,7 @@ import { guardedFetchSend, type GuardedFetchOptions } from './guarded-fetch.ts'
 import { getReservationForRun, transitionCostInTx } from './budget-ledger.ts'
 import { evaluateProviderProfile, checkReportedModel, latestProfileRevision, profileBodyToPdpProvider, profileEvalRequestFor, type ProfileRow } from './provider-profile.ts'
 import { resolveCurrentRights } from './rights.ts'
-import { withTx, type Queryable } from './tx.ts'
+import { lockC2Run, withTx, type Queryable } from './tx.ts'
 
 const taskPayloadSchema = z.strictObject({ runId: z.uuid() })
 
@@ -67,7 +67,7 @@ export function isRealProviderFlagRequested(env: NodeJS.ProcessEnv = process.env
 }
 
 async function appendEvent(tx: PoolClient, attemptId: string, commState: string, costState: string, meta: Record<string, unknown> = {}) {
-  await tx.query(`select id from siso.attempts where id=$1 for update`, [attemptId])
+  // 呼び出し元がロックしたAttempt行に対して連番を採る。
   await tx.query(
     `insert into siso.attempt_transfer_events (attempt_id, event_seq, comm_state, cost_state, meta)
      select $1, coalesce(max(event_seq),0)+1, $2, $3, $4::jsonb from siso.attempt_transfer_events where attempt_id=$1`,
@@ -180,6 +180,13 @@ function effectiveLeaseMs(leaseMs?: number, timeoutMs?: number): number {
 
 type AttemptRow = { id: string; outcome: string; created_at: Date; result: string | null }
 
+// 旧行は応答記録時刻を使い、それもなければAttempt作成時刻を起点とする。
+const settlementDeadlineSql = `coalesce(
+  (a.result::jsonb->>'settlementExpiresAt')::timestamptz,
+  coalesce((a.result::jsonb->>'completedAt')::timestamptz, a.created_at)
+    + $3::double precision * interval '1 millisecond'
+)`
+
 // 期限切れの send_pending / dispatch_started を共有規則で回収する（行ロックは呼び出し元Txで取得済みであること）。
 // send_pending のみ未送信確定として全額解放し、dispatch_started 以降は unknown + uncertain 保守確保に限定する（0円解放しない）。
 async function recoverExpiredAttemptInTx(tx: PoolClient, runId: string, att: AttemptRow, leaseMs: number) {
@@ -209,14 +216,36 @@ async function recoverExpiredAttemptInTx(tx: PoolClient, runId: string, att: Att
     await markRunFailed(tx, runId, 'transfer_unknown', { transferState: 'unknown' })
     return { expired: true as const, commState: 'unknown', costState: afterState, result: { httpSent: false, commState: 'unknown', costState: afterState, recovered: true, attemptId: att.id } }
   }
+  if (att.outcome === 'response_received' && (await getReservationForRun(tx, runId))?.state === 'reserved') {
+    const { remaining_ms } = (await tx.query<{ remaining_ms: number }>(
+      `select (extract(epoch from (${settlementDeadlineSql} - statement_timestamp())) * 1000)::float8 as remaining_ms
+       from siso.attempts a where a.id=$1 and a.run_id=$2`,
+      [att.id, runId, Math.max(C2_DEFAULT_DISPATCH_LEASE_MS, leaseMs)],
+    )).rows[0]!
+    if (remaining_ms > 0) {
+      return { expired: false as const, result: {
+        httpSent: false, code: 'SETTLEMENT_IN_FLIGHT', inFlight: true, attemptId: att.id,
+        inFlightRetryAfterMs: Math.max(1_000, Math.ceil(remaining_ms)),
+      } }
+    }
+    const cost = await transitionCostInTx(tx, { runId, targetCostState: 'uncertain', reason: 'response_received_but_settlement_not_completed' })
+    if (cost.ok && !cost.duplicate) {
+      await appendEvent(tx, att.id, 'response_received', cost.state, { recovered: true })
+      await markRunFailed(tx, runId, 'response_or_usage_unconfirmed')
+      return { expired: true as const, commState: 'response_received', costState: cost.state, result: {
+        httpSent: false, commState: 'response_received', costState: cost.state, recovered: true, attemptId: att.id,
+      } }
+    }
+  }
   return { expired: false as const, result: undefined }
 }
 
 // 自分が新規にAttemptを作れない・実行中Attemptが存在する拒否処理では、他Workerの共有予約とRunを変更しない共通ヘルパー。
 async function denyNewRunAttemptOnlyInTx(tx: PoolClient, input: { runId: string; modelId: string; reasonCode: string; failureCode: string }) {
-  await tx.query('select pg_advisory_xact_lock(73960, hashtext($1))', [input.runId])
+  const run = await lockC2Run(tx, input.runId)
   const prior = (await tx.query(`select id, outcome from siso.attempts where run_id=$1 order by seq desc limit 1 for update`, [input.runId])).rows[0] as { id: string; outcome: string } | undefined
-  if (prior) return { inserted: false as const, active: ['send_pending', 'dispatch_started'].includes(prior.outcome) }
+  if (prior) return { inserted: false as const, active: ['send_pending', 'dispatch_started', 'response_received'].includes(prior.outcome) }
+  if (!run || !['pending', 'running'].includes(run.status)) return { inserted: false as const, active: false }
   const ins = await tx.query(
     `insert into siso.attempts (run_id, seq, provider, outcome, cost_cents, result) values ($1,1,'c2-local-stub','denied',0,$2::text) returning id`,
     [input.runId, JSON.stringify({ reasonCodes: [input.reasonCode], modelId: input.modelId, commState: 'denied', costState: 'released' })],
@@ -229,9 +258,10 @@ async function denyNewRunAttemptOnlyInTx(tx: PoolClient, input: { runId: string;
 
 // preflight の条件変化で予約解放する場合も、同時に走った他Workerが既にAttemptを作成・進行させていないことを確認してから行う。
 async function releasePreflightIfNoAttemptInTx(tx: PoolClient, runId: string, reason: string) {
-  await tx.query('select pg_advisory_xact_lock(73960, hashtext($1))', [runId])
+  const run = await lockC2Run(tx, runId)
   const prior = (await tx.query(`select id, outcome from siso.attempts where run_id=$1 order by seq desc limit 1 for update`, [runId])).rows[0] as { id: string; outcome: string } | undefined
-  if (prior) return { released: false as const, active: ['send_pending', 'dispatch_started'].includes(prior.outcome) }
+  if (prior) return { released: false as const, active: ['send_pending', 'dispatch_started', 'response_received'].includes(prior.outcome) }
+  if (!run || !['pending', 'running'].includes(run.status)) return { released: false as const, active: false }
   await transitionCostInTx(tx, { runId, targetCostState: 'released', reason })
   await markRunFailed(tx, runId, 'preconditions_changed')
   return { released: true as const, active: false }
@@ -250,6 +280,7 @@ export async function processC2Run(opts: ProcessC2Options): Promise<ProcessC2Res
 
   // 0. 既存Attemptによる回収判定（再送しない）。lease期間内の実行中Attemptは他Workerで回収しない。
   const priorAction = await withTx(pool, async (tx) => {
+    await lockC2Run(tx, runId)
     const bundle = await loadBundle(tx, runId)
     if (!bundle) return { done: true as const, result: { httpSent: false, code: 'RUN_OR_PREVIEW_NOT_FOUND' } }
     const att = (await tx.query(
@@ -267,15 +298,6 @@ export async function processC2Run(opts: ProcessC2Options): Promise<ProcessC2Res
     }
     const recovered = await recoverExpiredAttemptInTx(tx, runId, att, leaseMs)
     if (recovered.result) return { done: true as const, result: recovered.result }
-    if (att.outcome === 'response_received') {
-      const res = await getReservationForRun(tx, runId)
-      if (res && res.state === 'reserved') {
-        await transitionCostInTx(tx, { runId, targetCostState: 'uncertain', reason: 'response_received_but_settlement_not_completed' })
-        await appendEvent(tx, att.id, 'response_received', 'uncertain', { recovered: true })
-        await markRunFailed(tx, runId, 'response_or_usage_unconfirmed')
-        return { done: true as const, result: { httpSent: false, commState: 'response_received', costState: 'uncertain', recovered: true, attemptId: att.id } }
-      }
-    }
     if (bundle.run_status === 'running' || bundle.run_status === 'pending') await markRunFailed(tx, runId, 'recovered_terminal_without_success')
     return { done: true as const, result: { httpSent: false, code: 'ALREADY_TERMINAL_ATTEMPT', attemptId: att.id } }
   })
@@ -292,6 +314,10 @@ export async function processC2Run(opts: ProcessC2Options): Promise<ProcessC2Res
 
   // 1. 初回preflight（DB内で再認可・固定入力ハッシュ・Profile/Rights最新版・価格・PDPを再確認）
   const preflight = await withTx(pool, async (tx) => {
+    const run = await lockC2Run(tx, runId)
+    if (!run || !['pending', 'running'].includes(run.status)) {
+      return { ok: false as const, result: { httpSent: false, code: 'RUN_NOT_ACTIVE' } }
+    }
     const authOk = await recheckAuth(tx, imm.sourceId, bundle.created_by)
     if (!authOk) {
       const denied = await denyNewRunAttemptOnlyInTx(tx, { runId, modelId: imm.modelId, reasonCode: 'auth_revoked', failureCode: 'permission_denied' })
@@ -347,6 +373,7 @@ export async function processC2Run(opts: ProcessC2Options): Promise<ProcessC2Res
     headers: { Authorization: `Bearer ${C2_DUMMY_BEARER}`, 'Content-Type': 'application/json' },
     body: requestBody, expected, apiKey: C2_DUMMY_BEARER, localStub,
     timeoutMs: opts.timeoutMs, signal: opts.signal, resolver: opts.resolver, policyEval,
+    settlementLeaseMs: Math.max(C2_DEFAULT_DISPATCH_LEASE_MS, leaseMs),
     preAuthCheck: async (tx) => recheckAuth(tx, imm.sourceId, bundle.created_by),
   })
 
@@ -355,17 +382,6 @@ export async function processC2Run(opts: ProcessC2Options): Promise<ProcessC2Res
     if (g.nonInterfering) {
       return { httpSent: g.httpSent, inFlight: Boolean(g.inFlight), code: g.code, attemptId: g.attemptId }
     }
-    await withTx(pool, async (tx) => {
-      const r = await getReservationForRun(tx, runId)
-      // 解放対象は「未送信が確定した denied」のみ（Guarded Fetch 内で既にCAS解放済みの場合は duplicate で冪等終了）
-      if (r && r.state === 'reserved' && g.commState === 'denied') {
-        await transitionCostInTx(tx, { runId, targetCostState: 'released', reason: (g.code || 'denied').toLowerCase() })
-      }
-      const code = g.commState === 'unknown' ? 'transfer_unknown'
-        : g.policyRejection === 'redirect_rejected' ? 'redirect_rejected'
-          : (g.code || 'transfer_denied').toLowerCase().slice(0, 64)
-      await markRunFailed(tx, runId, code)
-    })
     return { httpSent: g.httpSent, commState: g.commState || 'denied', costState: g.costState, code: g.code, attemptId: g.attemptId }
   }
 
@@ -400,15 +416,15 @@ export async function processC2Run(opts: ProcessC2Options): Promise<ProcessC2Res
   } catch { publicManifest = null }
 
   const completion = await withTx(pool, async (tx) => {
-    const run = (await tx.query(`select status from siso.runs where id=$1 for update`, [runId])).rows[0] as { status: string } | undefined
-    const attRow = (await tx.query(`select outcome, result from siso.attempts where id=$1 for update`, [g.attemptId])).rows[0] as { outcome: string; result: string | null } | undefined
+    const run = await lockC2Run(tx, runId)
+    const authStillOk = await recheckAuth(tx, imm.sourceId, bundle.created_by)
+    const attRow = (await tx.query(`select outcome, result from siso.attempts where id=$1 and run_id=$2 for update`, [g.attemptId, runId])).rows[0] as { outcome: string; result: string | null } | undefined
     const attLease = (() => { try { return JSON.parse(attRow?.result ?? '{}').leaseToken } catch { return undefined } })()
-    if (attLease !== g.leaseToken) return { alreadySettled: true, confirmedArtifact: false, code: 'lease_lost' }
+    if (attRow?.outcome !== 'response_received' || !g.leaseToken || attLease !== g.leaseToken) return { alreadySettled: true, confirmedArtifact: false, code: 'lease_lost' }
 
     const resStateBefore = (await getReservationForRun(tx, runId))?.state
     if (resStateBefore !== 'reserved') return { alreadySettled: true, confirmedArtifact: false }
 
-    const authStillOk = await recheckAuth(tx, imm.sourceId, bundle.created_by)
     const failReason = !modelCheck.ok ? 'response_model_mismatch'
       : !publicManifest ? 'manifest_mismatch_after_response'
         : (!validUsage || !validEvaluation ? 'invalid_or_missing_usage_or_result'
@@ -441,7 +457,10 @@ export async function processC2Run(opts: ProcessC2Options): Promise<ProcessC2Res
       invalid: evaluation.filter(region => region.state === 'invalid_response').length,
     }
     await tx.query('select pg_advisory_xact_lock(73901, hashtext($1::text))', [`${imm.sourceId}:${imm.inputVersion}`])
-    const artifact = await tx.query(
+    const existing = (await tx.query<{ id: string }>(
+      `select id from siso.artifacts where run_id=$1 and kind='ocr_evaluation' order by seq limit 1`, [runId],
+    )).rows[0]
+    const artifactId = existing?.id ?? (await tx.query<{ id: string }>(
       `insert into siso.artifacts (source_id, output_version, seq, kind, body, run_id, adopted)
        select $1,$2, coalesce(max(seq),0)+1, 'ocr_evaluation', $3::jsonb, $4, false from siso.artifacts where source_id=$1 and output_version=$2 returning id`,
       [imm.sourceId, imm.inputVersion, JSON.stringify({
@@ -458,8 +477,7 @@ export async function processC2Run(opts: ProcessC2Options): Promise<ProcessC2Res
           providerRequestId: g.requestId, chargedCents, priceRevision: imm.priceRevision,
         },
       }), runId],
-    )
-    const artifactId = artifact.rows[0].id as string
+    )).rows[0]!.id
     await appendEvent(tx, g.attemptId!, 'response_received', 'settled', { artifactId, usageUnits })
     await tx.query(
       `update siso.runs set status='succeeded', finalized_at=now(), result=(coalesce(result,'{}')::jsonb || $2::jsonb)::text where id=$1`,
@@ -472,19 +490,39 @@ export async function processC2Run(opts: ProcessC2Options): Promise<ProcessC2Res
   return { httpSent: true, commState: 'response_received', ...completion }
 }
 
-// 取消APIから呼ばれる C2 予約後始末：未送信なら全額解放、dispatch開始後なら0円扱いせず uncertain へ保守移行する。
+// Run行を保持したまま、送信開始の有無に応じて予約を処理する。
+async function releaseC2ReservationForCancelledRunInTx(tx: PoolClient, runId: string) {
+  const attempts = await tx.query<{ outcome: string }>(
+    `select id, outcome from siso.attempts where run_id=$1 order by seq for update`, [runId],
+  )
+  const res = await getReservationForRun(tx, runId)
+  if (res?.state !== 'reserved') return
+  const started = attempts.rows.some(({ outcome }) => ['dispatch_started', 'response_received', 'unknown'].includes(outcome))
+  const transition = await transitionCostInTx(tx, {
+    runId,
+    targetCostState: started ? 'uncertain' : 'released',
+    reason: started ? 'cancelled_after_dispatch_started' : 'run_cancelled_unsent',
+  })
+  if (!transition.ok) throw new Error(transition.code)
+}
+
 export async function releaseC2ReservationForCancelledRun(pool: Pool, runId: string): Promise<void> {
   await withTx(pool, async (tx) => {
-    const res = await getReservationForRun(tx, runId)
-    if (!res || res.state !== 'reserved') return
-    const started = await tx.query(
-      `select count(*)::int as n from siso.attempts where run_id=$1 and outcome in ('dispatch_started','response_received','unknown')`, [runId],
-    )
-    if (Number((started.rows[0] as { n: number })?.n ?? 0) > 0) {
-      await transitionCostInTx(tx, { runId, targetCostState: 'uncertain', reason: 'cancelled_after_dispatch_started' })
-    } else {
-      await transitionCostInTx(tx, { runId, targetCostState: 'released', reason: 'run_cancelled_unsent' })
+    if ((await lockC2Run(tx, runId))?.status === 'cancelled') {
+      await releaseC2ReservationForCancelledRunInTx(tx, runId)
     }
+  })
+}
+
+export async function cancelC2Run(pool: Pool, runId: string): Promise<boolean> {
+  return withTx(pool, async (tx) => {
+    const run = await lockC2Run(tx, runId)
+    if (!run || !['pending', 'running', 'cancelled'].includes(run.status)) return false
+    if (run.status !== 'cancelled') {
+      await tx.query(`update siso.runs set status='cancelled', finalized_at=now() where id=$1`, [runId])
+    }
+    await releaseC2ReservationForCancelledRunInTx(tx, runId)
+    return true
   })
 }
 
@@ -498,8 +536,12 @@ export async function reapExpiredC2Leases(
   const limit = Math.min(Math.max(1, options.limit ?? 20), 200)
   const cutoff = new Date(Date.now() - leaseMs)
   const candidates = (await pool.query(
-    `select id, run_id from siso.attempts where outcome in ('send_pending', 'dispatch_started') and created_at < $1 order by created_at asc limit $2`,
-    [cutoff, limit],
+    `select a.id, a.run_id from siso.attempts a
+     where (a.outcome in ('send_pending', 'dispatch_started') and a.created_at < $1)
+        or (a.outcome = 'response_received' and ${settlementDeadlineSql} < statement_timestamp()
+            and exists (select 1 from siso.budget_reservations r where r.run_id=a.run_id and r.state='reserved'))
+     order by a.created_at asc limit $2`,
+    [cutoff, limit, Math.max(C2_DEFAULT_DISPATCH_LEASE_MS, leaseMs)],
   )).rows as Array<{ id: string; run_id: string }>
 
   const reaped: Array<{ attemptId: string; runId: string; fromOutcome: string; toOutcome: string; costState: string }> = []
@@ -507,10 +549,11 @@ export async function reapExpiredC2Leases(
   for (const c of candidates) {
     try {
       const one = await withTx(pool, async (tx) => {
+        if (!await lockC2Run(tx, c.run_id)) return null
         const att = (await tx.query(
           `select id, outcome, created_at, result from siso.attempts where id=$1 and run_id=$2 for update`, [c.id, c.run_id],
         )).rows[0] as AttemptRow | undefined
-        if (!att || (att.outcome !== 'send_pending' && att.outcome !== 'dispatch_started')) return null
+        if (!att) return null
         const fromOutcome = att.outcome
         const r = await recoverExpiredAttemptInTx(tx, c.run_id, att, leaseMs)
         if (!r.expired) return null

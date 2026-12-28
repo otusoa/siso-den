@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { C2_MAX_REQUEST_CENTS, C2_TRANSFER_BUDGET_LABEL } from './constants.ts'
-import type { Queryable } from './tx.ts'
+import { lockC2Run, type Queryable } from './tx.ts'
 
 export type CostState = 'reserved' | 'released' | 'settled' | 'uncertain'
 
@@ -95,8 +95,11 @@ export async function reserveInTx(
 }
 
 export async function linkAttemptToReservationInTx(tx: Queryable, { runId, attemptId }: { runId: string; attemptId: string }) {
+  const current = await getReservationForRun(tx, runId)
+  if (!current) return { ok: false as const }
+  await lockBudgetAccount(tx, current.budget_id)
   const r = (await tx.query(`select * from siso.budget_reservations where run_id=$1 for update`, [runId])).rows[0] as ReservationRow | undefined
-  if (!r) return { ok: false as const }
+  if (!r || r.state !== 'reserved') return { ok: false as const }
   if (r.attempt_id && r.attempt_id !== attemptId) return { ok: false as const, reason: 'reservation_already_linked_to_other_attempt' }
   if (!r.attempt_id) await tx.query(`update siso.budget_reservations set attempt_id=$2, updated_at=now() where id=$1`, [r.id, attemptId])
   return { ok: true as const }
@@ -184,6 +187,7 @@ export async function appendCostAdjustmentInTx(
 ): Promise<{ ok: true; duplicate: boolean; deltaCents?: number } | { ok: false; code: string }> {
   const { runId, confirmedCostCents, adjustmentId } = params
   if (!Number.isSafeInteger(confirmedCostCents) || confirmedCostCents < 0 || !adjustmentId) return { ok: false, code: 'adjustment_input_invalid' }
+  if (!await lockC2Run(tx, runId)) return { ok: false, code: 'reservation_not_found' }
   const pre = (await tx.query(`select budget_id from siso.budget_reservations where run_id=$1`, [runId])).rows[0] as { budget_id: string } | undefined
   if (!pre) return { ok: false, code: 'reservation_not_found' }
   await lockBudgetAccount(tx, pre.budget_id)

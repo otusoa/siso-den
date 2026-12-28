@@ -3,10 +3,10 @@ import net from 'node:net'
 import { randomUUID } from 'node:crypto'
 import { extractRequestId, redactSecret } from '../evaluation/providers/guarded-http.ts'
 import { canonicalDigest, sha256Bytes } from './canon.ts'
-import { C2_DUMMY_BEARER } from './constants.ts'
-import { linkAttemptToReservationInTx, getReservationForRun, lockBudgetAccount, transitionCostInTx } from './budget-ledger.ts'
+import { C2_DEFAULT_DISPATCH_LEASE_MS, C2_DUMMY_BEARER } from './constants.ts'
+import { linkAttemptToReservationInTx, getReservationForRun, transitionCostInTx } from './budget-ledger.ts'
 import { writeDecision } from './preview-service.ts'
-import { withTx } from './tx.ts'
+import { isRetryableTxError, lockC2Run, withTx } from './tx.ts'
 import type { Pool } from 'pg'
 
 // ---- SSRF / IP分類（PoC guarded-fetch.mjs の検証済みロジックを移植） ----
@@ -142,25 +142,12 @@ export function createPinnedLookup(pinnedIp: string, stats = { calls: 0, returne
 }
 
 async function appendAttemptEvent(tx: Parameters<Parameters<typeof withTx>[1]>[0], input: { attemptId: string; commState: string; costState: string; meta?: Record<string, unknown> }) {
-  // Attempt行をロックしてから連番を採ることで、並行更新時の event_seq 一意衝突を防ぐ
-  await tx.query(`select id from siso.attempts where id=$1 for update`, [input.attemptId])
+  // 呼び出し元がロックしたAttempt行に対して連番を採る。
   await tx.query(
     `insert into siso.attempt_transfer_events (attempt_id, event_seq, comm_state, cost_state, meta)
      select $1, coalesce(max(event_seq),0)+1, $2, $3, $4::jsonb from siso.attempt_transfer_events where attempt_id=$1`,
     [input.attemptId, input.commState, input.costState, JSON.stringify(input.meta || {})],
   )
-}
-
-async function mergeAttemptResult(tx: Parameters<Parameters<typeof withTx>[1]>[0], attemptId: string, patch: Record<string, unknown>, expectedOutcome?: string, leaseToken?: string) {
-  const cond = expectedOutcome ? (leaseToken ? `and outcome=$3 and result::jsonb->>'leaseToken' = $4` : `and outcome=$3`) : ''
-  const args: unknown[] = [attemptId, JSON.stringify(patch)]
-  if (expectedOutcome) args.push(expectedOutcome)
-  if (expectedOutcome && leaseToken) args.push(leaseToken)
-  const res = await tx.query(
-    `update siso.attempts set result=(coalesce(result,'{}')::jsonb || $2::jsonb)::text where id=$1 ${cond} returning id`,
-    args,
-  )
-  return res.rows.length === 1
 }
 
 async function markRunFailedPreserveLineage(tx: Parameters<Parameters<typeof withTx>[1]>[0], runId: string, code: string, extra: Record<string, unknown> = {}) {
@@ -172,12 +159,13 @@ async function markRunFailedPreserveLineage(tx: Parameters<Parameters<typeof wit
 }
 
 // 拒否Attemptの新規記録。既存Attemptが1件でも存在する場合は他Workerの進行中試行を上書きせず、予約解放も行わない。
-// Run単位のadvisory lock（送信前INSERTと同じ 73960）で直列化し、同時実行によるdenied二重INSERTも防ぐ。
+// Run行を先にロックし、拒否記録と予約解放を同じトランザクションで確定する。
 async function recordDeniedAttempt(pool: Pool, input: { runId: string; previewId: string; reasonCodes: string[]; bodySha: string }) {
   return withTx(pool, async (tx) => {
-    await tx.query('select pg_advisory_xact_lock(73960, hashtext($1))', [input.runId])
+    const run = await lockC2Run(tx, input.runId)
     const prior = (await tx.query(`select id, outcome from siso.attempts where run_id=$1 order by seq desc limit 1 for update`, [input.runId])).rows[0] as { id: string; outcome: string } | undefined
     if (prior) return { attemptId: prior.id, priorOutcome: prior.outcome, created: false }
+    if (!run || !['pending', 'running'].includes(run.status)) return { created: false }
     const r = await getReservationForRun(tx, input.runId)
     const ins = await tx.query(
       `insert into siso.attempts (run_id, seq, provider, outcome, cost_cents, result) values ($1,1,$2,'denied',0,$3::text) returning id`,
@@ -185,6 +173,7 @@ async function recordDeniedAttempt(pool: Pool, input: { runId: string; previewId
     )
     if (r && r.state === 'reserved') await transitionCostInTx(tx, { runId: input.runId, targetCostState: 'released', reason: input.reasonCodes[0] || 'denied' })
     await appendAttemptEvent(tx, { attemptId: ins.rows[0].id as string, commState: 'denied', costState: 'released', meta: { reasonCodes: input.reasonCodes } })
+    await markRunFailedPreserveLineage(tx, input.runId, (input.reasonCodes[0] || 'denied').toLowerCase().slice(0, 64))
     return { attemptId: ins.rows[0].id as string, priorOutcome: 'denied', created: true }
   })
 }
@@ -217,6 +206,7 @@ export type GuardedFetchOptions = {
   apiKey: string
   localStub: { host: string; port: number } | undefined
   timeoutMs?: number
+  settlementLeaseMs?: number
   signal?: AbortSignal
   resolver?: (hostname: string) => Promise<string[]>
   policyEval: (ctx: { url: URL; bodySha: string }) => Promise<{ allowed: boolean; outcomeKind?: string; reasons?: string[]; policyVersion?: string }>
@@ -255,11 +245,10 @@ export async function guardedFetchSend(opts: GuardedFetchOptions): Promise<Guard
 
   const denyBeforeRecord = async (reason: string, extra: string[] = []): Promise<GuardedFetchResult> => {
     const reasons = [...new Set([reason, ...extra])]
-    const rec = await recordDeniedAttempt(pool, { runId, previewId, reasonCodes: reasons, bodySha: computedBodySha }).catch(() => null)
-    // 拒否記録に失敗した場合も、同時実行中の他Workerの予約・Runを勝手に解放・失敗化しない
-    if (!rec || !rec.created) {
-      const inFlight = rec ? ['send_pending', 'dispatch_started'].includes(rec.priorOutcome) : true
-      return { ok: false, httpSent: false, stage: 'pre-record', code: reason, nonInterfering: true, inFlight, attemptId: rec?.attemptId, reasonCodes: reasons }
+    const rec = await recordDeniedAttempt(pool, { runId, previewId, reasonCodes: reasons, bodySha: computedBodySha })
+    if (!rec.created) {
+      const inFlight = ['send_pending', 'dispatch_started', 'response_received'].includes(rec.priorOutcome ?? '')
+      return { ok: false, httpSent: false, stage: 'pre-record', code: reason, nonInterfering: true, inFlight, attemptId: rec.attemptId, reasonCodes: reasons }
     }
     return { ok: false, httpSent: false, stage: 'pre-record', code: reason, commState: 'denied', attemptId: rec.attemptId, reasonCodes: reasons }
   }
@@ -289,7 +278,10 @@ export async function guardedFetchSend(opts: GuardedFetchOptions): Promise<Guard
   // PDP最終判定（例外もFail-Closed）
   let pdpRes: Awaited<ReturnType<GuardedFetchOptions['policyEval']>>
   try { pdpRes = await opts.policyEval({ url: uCheck.url, bodySha: partCheck.bodySha }) }
-  catch { return denyBeforeRecord('policy_evaluation_exception') }
+  catch (error) {
+    if (isRetryableTxError(error)) throw error
+    return denyBeforeRecord('policy_evaluation_exception')
+  }
   if (!pdpRes || !pdpRes.allowed) return denyBeforeRecord(pdpRes?.outcomeKind || 'pdp_deny', pdpRes?.reasons || ['PDP_DENIED'])
   if (pdpRes.policyVersion !== expected.policyVersion) return denyBeforeRecord('policy_version_mismatch')
 
@@ -303,7 +295,7 @@ export async function guardedFetchSend(opts: GuardedFetchOptions): Promise<Guard
 
   const existing = (await pool.query(`select id, outcome from siso.attempts where run_id=$1 order by seq desc limit 1`, [runId])).rows[0] as { id: string; outcome: string } | undefined
   if (existing) {
-    const active = existing.outcome === 'send_pending' || existing.outcome === 'dispatch_started'
+    const active = ['send_pending', 'dispatch_started', 'response_received'].includes(existing.outcome)
     return { ok: false, httpSent: false, stage: 'dedup', code: 'RUN_ALREADY_HAS_NON_PENDING_ATTEMPT', nonInterfering: true, inFlight: active, attemptId: existing.id }
   }
 
@@ -311,9 +303,10 @@ export async function guardedFetchSend(opts: GuardedFetchOptions): Promise<Guard
   let preRecord: { attemptId: string; created: boolean; outcome: string } | undefined
   try {
     preRecord = await withTx(pool, async (tx) => {
-      await tx.query('select pg_advisory_xact_lock(73960, hashtext($1))', [runId])
+      const run = await lockC2Run(tx, runId)
       const again = (await tx.query(`select id, outcome from siso.attempts where run_id=$1 for update`, [runId])).rows[0] as { id: string; outcome: string } | undefined
       if (again) return { attemptId: again.id, created: false, outcome: again.outcome }
+      if (!run || !['pending', 'running'].includes(run.status)) return undefined
       const ins = await tx.query(
         `insert into siso.attempts (run_id, seq, provider, outcome, cost_cents, result)
          values ($1,1,$2,'send_pending',$3,$4::text) returning id`,
@@ -330,21 +323,24 @@ export async function guardedFetchSend(opts: GuardedFetchOptions): Promise<Guard
       if (!linked.ok) throw new Error('reservation_link_failed_rollback')
       return { attemptId: id, created: true, outcome: 'send_pending' }
     })
-  } catch {
+  } catch (error) {
+    if (isRetryableTxError(error)) throw error
     // INSERTのTxがROLLBACKされている場合でも、他Workerが予約へ別Attemptを紐付け済みなら解放しない
     await withTx(pool, async (tx) => {
+      await lockC2Run(tx, runId)
+      const attempt = await tx.query('select id from siso.attempts where run_id=$1 for update', [runId])
+      if (attempt.rowCount) return
       const r = await getReservationForRun(tx, runId)
-      if (!r || r.state !== 'reserved') return
-      await lockBudgetAccount(tx, r.budget_id)
-      const locked = (await tx.query(`select state, attempt_id from siso.budget_reservations where run_id=$1 for update`, [runId])).rows[0] as { state: string; attempt_id: string | null } | undefined
-      if (locked?.state === 'reserved' && !locked.attempt_id) {
+      if (r?.state === 'reserved' && !r.attempt_id) {
         await transitionCostInTx(tx, { runId, targetCostState: 'released', reason: 'pre_dispatch_record_commit_failed' })
       }
-    }).catch(() => {})
+      await markRunFailedPreserveLineage(tx, runId, 'pre_dispatch_record_commit_failed')
+    })
     return { ok: false, httpSent: false, stage: 'pre-record-commit', code: 'PRE_DISPATCH_RECORD_COMMIT_FAILED' }
   }
+  if (!preRecord) return { ok: false, httpSent: false, code: 'RUN_NOT_ACTIVE', nonInterfering: true }
   if (!preRecord.created) {
-    const active = preRecord.outcome === 'send_pending' || preRecord.outcome === 'dispatch_started'
+    const active = ['send_pending', 'dispatch_started', 'response_received'].includes(preRecord.outcome)
     return { ok: false, httpSent: false, stage: 'dedup', code: 'ATTEMPT_ALREADY_CREATED_BY_CONCURRENT_WORKER', nonInterfering: true, inFlight: active, attemptId: preRecord.attemptId }
   }
   const targetAttemptId: string = preRecord.attemptId
@@ -354,14 +350,16 @@ export async function guardedFetchSend(opts: GuardedFetchOptions): Promise<Guard
   let preDispatch: { go: boolean; code?: string }
   try {
     preDispatch = await withTx(pool, async (tx) => {
-      const run = (await tx.query(`select status from siso.runs where id=$1 for update`, [runId])).rows[0] as { status: string } | undefined
+      const run = await lockC2Run(tx, runId)
       const expOk = (await tx.query(`select (expires_at > now()) as ok from siso.evaluation_previews where id=$1`, [previewId])).rows[0] as { ok: boolean } | undefined
       const allowedByHook = opts.preAuthCheck ? await opts.preAuthCheck(tx) : true
       if (!run || !['pending', 'running'].includes(run.status) || !expOk?.ok || !allowedByHook) {
-        await tx.query(`update siso.attempts set outcome='denied' where id=$1 and outcome='send_pending'`, [targetAttemptId])
+        const denied = await tx.query(`update siso.attempts set outcome='denied' where id=$1 and outcome='send_pending'`, [targetAttemptId])
+        if (denied.rowCount !== 1) return { go: false, code: 'PRE_DISPATCH_RECHECK_DENIED' }
         const r = await getReservationForRun(tx, runId)
         if (r && r.state === 'reserved') await transitionCostInTx(tx, { runId, targetCostState: 'released', reason: 'pre_dispatch_recheck_denied' })
         await appendAttemptEvent(tx, { attemptId: targetAttemptId, commState: 'denied', costState: 'released', meta: { reason: !expOk?.ok ? 'expired' : 'auth_or_state_recheck' } })
+        await markRunFailedPreserveLineage(tx, runId, 'pre_dispatch_recheck_denied')
         return { go: false, code: 'PRE_DISPATCH_RECHECK_DENIED' }
       }
       const cas = await tx.query(
@@ -373,7 +371,8 @@ export async function guardedFetchSend(opts: GuardedFetchOptions): Promise<Guard
       await appendAttemptEvent(tx, { attemptId: targetAttemptId, commState: 'dispatch_started', costState: 'reserved', meta: { requestBodySha256: partCheck.bodySha } })
       return { go: true }
     })
-  } catch {
+  } catch (error) {
+    if (isRetryableTxError(error)) throw error
     // CAS競合やcommit失敗時に共有予約を解放すると、進行中の他Workerの送信を0円扱いにしてしまうため非干渉とする
     return { ok: false, httpSent: false, stage: 'dispatch-cas', code: 'CONCURRENT_DISPATCH_TRANSITION_OR_COMMIT_FAILED', nonInterfering: true, inFlight: true, attemptId: targetAttemptId }
   }
@@ -381,10 +380,13 @@ export async function guardedFetchSend(opts: GuardedFetchOptions): Promise<Guard
 
   if (opts.signal?.aborted) {
     await withTx(pool, async (tx) => {
+      await lockC2Run(tx, runId)
       const cas = await tx.query(`update siso.attempts set outcome='failed_before_dispatch' where id=$1 and outcome='dispatch_started' and result::jsonb->>'leaseToken'=$2`, [targetAttemptId, leaseToken])
       if (cas.rowCount !== 1) return
-      await transitionCostInTx(tx, { runId, targetCostState: 'released', reason: 'aborted_before_socket' })
-      await appendAttemptEvent(tx, { attemptId: targetAttemptId, commState: 'failed_before_dispatch', costState: 'released', meta: { reason: 'aborted_before_socket' } })
+      const res = await getReservationForRun(tx, runId)
+      const costState = res?.state === 'reserved' ? 'released' : res?.state ?? 'released'
+      if (res?.state === 'reserved') await transitionCostInTx(tx, { runId, targetCostState: 'released', reason: 'aborted_before_socket' })
+      await appendAttemptEvent(tx, { attemptId: targetAttemptId, commState: 'failed_before_dispatch', costState, meta: { reason: 'aborted_before_socket' } })
       await markRunFailedPreserveLineage(tx, runId, 'failed_before_dispatch')
     })
     return { ok: false, httpSent: false, stage: 'pre-socket-abort', code: 'ABORTED_BEFORE_SEND', attemptId: targetAttemptId }
@@ -432,7 +434,9 @@ export async function guardedFetchSend(opts: GuardedFetchOptions): Promise<Guard
   })
 
   const finishUnknown = async (kind: string) => withTx(pool, async (tx) => {
-    await tx.query(`update siso.attempts set outcome='unknown' where id=$1 and outcome='dispatch_started' and result::jsonb->>'leaseToken'=$2`, [targetAttemptId, leaseToken])
+    await lockC2Run(tx, runId)
+    const cas = await tx.query(`update siso.attempts set outcome='unknown' where id=$1 and outcome='dispatch_started' and result::jsonb->>'leaseToken'=$2`, [targetAttemptId, leaseToken])
+    if (cas.rowCount !== 1) return undefined
     const r = await getReservationForRun(tx, runId)
     let costState = 'uncertain'
     if (r && r.state === 'reserved') {
@@ -457,11 +461,26 @@ export async function guardedFetchSend(opts: GuardedFetchOptions): Promise<Guard
 
   // 応答受信を leaseToken 条件付きで記録してcommitしてから呼び出し元へ返す（この時点では費用は reserved のまま）
   const recorded = await withTx(pool, async (tx) => {
-    const merged = await mergeAttemptResult(tx, targetAttemptId, { httpStatus: statusCode, providerRequestId: requestId, completedAt: new Date().toISOString() }, 'dispatch_started', leaseToken)
-    if (!merged) return false
-    await tx.query(`update siso.attempts set outcome='response_received' where id=$1 and outcome='dispatch_started' and result::jsonb->>'leaseToken'=$2`, [targetAttemptId, leaseToken])
+    await lockC2Run(tx, runId)
+    const cas = await tx.query(
+      `update siso.attempts set outcome='response_received',
+         result=(result::jsonb || $3::jsonb || jsonb_build_object(
+           'completedAt', statement_timestamp(),
+           'settlementExpiresAt', statement_timestamp() + $4::double precision * interval '1 millisecond'
+         ))::text
+       where id=$1 and outcome='dispatch_started' and result::jsonb->>'leaseToken'=$2`,
+      [targetAttemptId, leaseToken, JSON.stringify({ httpStatus: statusCode, providerRequestId: requestId }), opts.settlementLeaseMs ?? C2_DEFAULT_DISPATCH_LEASE_MS],
+    )
+    if (cas.rowCount !== 1) return false
     const r = await getReservationForRun(tx, runId)
     await appendAttemptEvent(tx, { attemptId: targetAttemptId, commState: 'response_received', costState: r?.state || 'reserved', meta: { httpStatus: statusCode, providerRequestId: requestId } })
+    if (statusCode >= 300 && statusCode < 400 && r?.state === 'reserved') {
+      const cost = await transitionCostInTx(tx, { runId, targetCostState: 'uncertain', reason: 'redirect_response_conservative' })
+      if (cost.ok && !cost.duplicate) {
+        await appendAttemptEvent(tx, { attemptId: targetAttemptId, commState: 'response_received', costState: cost.state, meta: { policyRejection: 'redirect_rejected', httpStatus: statusCode } })
+        await markRunFailedPreserveLineage(tx, runId, 'redirect_rejected')
+      }
+    }
     return true
   })
   if (!recorded) {
@@ -470,12 +489,6 @@ export async function guardedFetchSend(opts: GuardedFetchOptions): Promise<Guard
 
   // リダイレクトは追従せず拒否。課金有無不明のため予約は保守的に uncertain へ移す。
   if (statusCode >= 300 && statusCode < 400) {
-    await withTx(pool, async (tx) => {
-      const r = await getReservationForRun(tx, runId)
-      if (r && r.state === 'reserved') await transitionCostInTx(tx, { runId, targetCostState: 'uncertain', reason: 'redirect_response_conservative' })
-      await appendAttemptEvent(tx, { attemptId: targetAttemptId, commState: 'response_received', costState: 'uncertain', meta: { policyRejection: 'redirect_rejected', httpStatus: statusCode } })
-      await markRunFailedPreserveLineage(tx, runId, 'redirect_rejected')
-    })
     return { ok: false, httpSent: true, commState: 'response_received', policyRejection: 'redirect_rejected', statusCode, attemptId: targetAttemptId, requestId }
   }
 

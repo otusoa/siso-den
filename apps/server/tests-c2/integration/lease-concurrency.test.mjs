@@ -1,4 +1,5 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, it, expect } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, it, expect, vi } from 'vitest'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import { run as runGraphileWorker } from 'graphile-worker'
 import {
   makePools, defaultStorageRoot, seedC2Fixture, ensureC2Budget, resetBudgetCounters,
@@ -10,7 +11,7 @@ import { createC2Preview, confirmC2Preview } from '../../src/c2/preview-service.
 import { transitionCostInTx } from '../../src/c2/budget-ledger.ts'
 import { withTx } from '../../src/c2/tx.ts'
 import {
-  processC2Run, createC2TransferTask, reapExpiredC2Leases,
+  cancelC2Run, processC2Run, createC2TransferTask, reapExpiredC2Leases,
 } from '../../src/c2/worker.ts'
 import { guardedFetchSend } from '../../src/c2/guarded-fetch.ts'
 import { startC2LocalStub } from '../../src/c2/local-stub.ts'
@@ -90,7 +91,320 @@ async function artifactsFor(runId) {
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms))
 
+async function waitForBlockedBy(blockerPid) {
+  for (let i = 0; i < 250; i++) {
+    const { rows } = await pools.admin.query(
+      'select pid from pg_stat_activity where $1 = any(pg_blocking_pids(pid))',
+      [blockerPid],
+    )
+    if (rows.length) return rows[0].pid
+    await sleep(20)
+  }
+  throw new Error(`PID ${blockerPid} によるロック待機が見つかりません`)
+}
+
+function observePool(pool, query) {
+  return {
+    query: pool.query.bind(pool),
+    async connect() {
+      const client = await pool.connect()
+      return {
+        query: (...args) => query(client, ...args),
+        release: client.release.bind(client),
+      }
+    },
+  }
+}
+
 describe('C2 並行Worker・Lease・定期回収の不変条件（隔離DB・ローカルstubのみ）', () => {
+  it('旧ロック順序はRunとAttemptの交差で40P01になる', async () => {
+    const { runId } = await confirmedRun()
+    await pools.admin.query(
+      `insert into siso.attempts (run_id, seq, provider, outcome, cost_cents) values ($1,1,'test','dispatch_started',5)`,
+      [runId],
+    )
+    const [control, completion, recovery] = await Promise.all([
+      pools.admin.connect(), pools.app.connect(), pools.app.connect(),
+    ])
+    let recoveryResult
+    let completionResult
+    const finish = async (client, query) => {
+      try { await query(); return null }
+      catch (error) { return error.code }
+      finally { await client.query('rollback') }
+    }
+    try {
+      await Promise.all([control, completion, recovery].map(client => client.query('begin')))
+      await control.query('select pg_advisory_xact_lock(73950, hashtext($1))', [budgetId])
+      await completion.query('select id from siso.runs where id=$1 for update', [runId])
+      await recovery.query('select id from siso.attempts where run_id=$1 for update', [runId])
+      recoveryResult = finish(recovery, async () => {
+        await recovery.query('select pg_advisory_xact_lock(73950, hashtext($1))', [budgetId])
+        await recovery.query('select id from siso.runs where id=$1 for update', [runId])
+      })
+      expect(await waitForBlockedBy(control.processID)).toBe(recovery.processID)
+      completionResult = finish(completion, () => completion.query(
+        'select id from siso.attempts where run_id=$1 for update', [runId],
+      ))
+      expect(await waitForBlockedBy(recovery.processID)).toBe(completion.processID)
+      await control.query('commit')
+      expect(await Promise.all([completionResult, recoveryResult])).toEqual(expect.arrayContaining([null, '40P01']))
+    } finally {
+      await control.query('rollback')
+      if (!completionResult) await completion.query('rollback')
+      if (!recoveryResult) await recovery.query('rollback')
+      await Promise.allSettled([completionResult, recoveryResult])
+      for (const client of [control, completion, recovery]) client.release()
+      await pools.admin.query(`update siso.attempts set outcome='unknown' where run_id=$1`, [runId])
+      await cancelC2Run(pools.app, runId)
+    }
+  })
+
+  it('応答記録後の有効リースを保護し、成果確定中の実デッドロックから同じ応答を再試行で確定する', async () => {
+    const { runId } = await confirmedRun()
+    const stub = await startC2LocalStub()
+    const recorded = Promise.withResolvers()
+    const resume = Promise.withResolvers()
+    const completionStarted = Promise.withResolvers()
+    const control = await pools.admin.connect()
+    let responseUpdate = false
+    let deadlocks = 0
+    let opposing
+    let paused = false
+    const ownerPool = observePool(pools.app, async (client, sql, params) => {
+      try {
+        if (sql.includes('pg_advisory_xact_lock(73950') && responseUpdate) completionStarted.resolve()
+        const result = await client.query(sql, params)
+        if (sql.includes("'settlementExpiresAt'")) responseUpdate = true
+        if (sql === 'commit' && responseUpdate && !paused) {
+          paused = true
+          recorded.resolve()
+          await resume.promise
+        }
+        return result
+      } catch (error) {
+        if (error.code === '40P01') deadlocks++
+        throw error
+      }
+    })
+    const input = { runId, storageRoot, localStub: { host: '127.0.0.1', port: stub.port } }
+    const owner = processC2Run({ ...input, pool: ownerPool })
+    const ownerEnded = owner.then(() => { throw new Error('応答確定前にWorkerが終了しました') })
+    try {
+      await Promise.race([recorded.promise, ownerEnded])
+      await pools.admin.query(`update siso.attempts set created_at=now()-interval '5 minutes' where run_id=$1`, [runId])
+      expect(await processC2Run({ ...input, pool: pools.app })).toMatchObject({
+        code: 'SETTLEMENT_IN_FLIGHT', inFlight: true, httpSent: false,
+      })
+      const noCandidateLocks = observePool(pools.app, (client, ...args) => {
+        if (args[0].includes('for update') && args[1]?.includes(runId)) {
+          throw new Error('有効な成果確定リースを持つRunをロックしました')
+        }
+        return client.query(...args)
+      })
+      expect((await reapExpiredC2Leases(noCandidateLocks)).errors).toBe(0)
+      expect((await reservationRow(runId)).state).toBe('reserved')
+      expect((await ledgerFor(runId)).map(({ kind }) => kind)).toEqual(['reserve'])
+      await pools.admin.query(
+        `update siso.attempts set result=jsonb_set(result::jsonb, '{settlementExpiresAt}', to_jsonb(now()-interval '1 second'))::text where run_id=$1`,
+        [runId],
+      )
+
+      await control.query('begin')
+      await control.query("set local deadlock_timeout = '5s'")
+      await control.query('select pg_advisory_xact_lock(73950, hashtext($1))', [budgetId])
+      resume.resolve()
+      await Promise.race([completionStarted.promise, ownerEnded])
+      const ownerPid = await waitForBlockedBy(control.processID)
+      opposing = control.query('select id from siso.runs where id=$1 for update', [runId]).then(
+        async () => { await control.query('commit') },
+        async (error) => { await control.query('rollback'); throw error },
+      )
+      expect(await waitForBlockedBy(ownerPid)).toBe(control.processID)
+      await opposing
+      expect(await owner).toMatchObject({ confirmedArtifact: true })
+      expect(deadlocks).toBe(1)
+      expect(await artifactsFor(runId)).toHaveLength(1)
+      expect((await ledgerFor(runId)).map(({ kind }) => kind)).toEqual(['reserve', 'settle'])
+      expect(stub.entries).toHaveLength(1)
+    } finally {
+      resume.resolve()
+      if (opposing) await opposing.catch(() => {})
+      await control.query('rollback')
+      control.release()
+      await owner.catch(() => {})
+      await stub.close()
+    }
+  })
+
+  it.each(['期限付き', '旧データ'])('応答記録後に期限切れの%sリースを並行回収しても保守確保は1回だけ', async (format) => {
+    const { runId } = await confirmedRun()
+    const stub = await startC2LocalStub()
+    const control = await pools.admin.connect()
+    let competing
+    try {
+      const { rows: [attempt] } = await pools.admin.query(
+        `insert into siso.attempts (run_id, seq, provider, outcome, cost_cents, result, created_at)
+         values ($1,1,'test','response_received',5,$2,now()-interval '5 minutes') returning id`,
+        [runId, JSON.stringify(format === '旧データ' ? {} : { settlementExpiresAt: '2000-01-01T00:00:00Z' })],
+      )
+      await control.query('begin')
+      await control.query('select pg_advisory_xact_lock(73950, hashtext($1))', [budgetId])
+      const first = reapExpiredC2Leases(pools.app)
+      competing = first
+      const reaperPid = await waitForBlockedBy(control.processID)
+      const worker = processC2Run({ pool: pools.app, runId, storageRoot, localStub: { host: '127.0.0.1', port: stub.port } })
+      const others = Array.from({ length: 4 }, () => reapExpiredC2Leases(pools.app))
+      competing = Promise.all([worker, first, ...others])
+      await waitForBlockedBy(reaperPid)
+      await control.query('commit')
+      const [workerResult, ...batch] = await competing
+      expect(workerResult.httpSent).toBe(false)
+      expect(batch.map(({ errors }) => errors)).toEqual([0, 0, 0, 0, 0])
+      expect(batch.flatMap(({ reaped }) => reaped).filter(r => r.runId === runId)).toHaveLength(1)
+      expect((await runRow(runId)).status).toBe('failed')
+      expect((await attemptsFor(runId))[0].outcome).toBe('response_received')
+      expect((await reservationRow(runId)).state).toBe('uncertain')
+      expect((await ledgerFor(runId)).map(({ kind }) => kind)).toEqual(['reserve', 'uncertain'])
+      expect(await eventsFor(attempt.id)).toMatchObject([{ comm_state: 'response_received', cost_state: 'uncertain' }])
+      expect(stub.entries).toHaveLength(0)
+    } finally {
+      await control.query('rollback')
+      control.release()
+      await competing?.catch(() => {})
+      await stub.close()
+    }
+  })
+
+  it('取消中に予約更新が失敗するとRunの取消もロールバックする', async () => {
+    const { runId } = await confirmedRun()
+    const pool = observePool(pools.app, async (client, sql, params) => {
+      if (sql.includes('update siso.budget_reservations')) await client.query('select 1/0')
+      return client.query(sql, params)
+    })
+    await expect(cancelC2Run(pool, runId)).rejects.toMatchObject({ code: '22012' })
+    expect((await runRow(runId)).status).toBe('pending')
+    expect((await reservationRow(runId)).state).toBe('reserved')
+    expect((await ledgerFor(runId)).map(({ kind }) => kind)).toEqual(['reserve'])
+    expect(await cancelC2Run(pools.app, runId)).toBe(true)
+    expect((await runRow(runId)).status).toBe('cancelled')
+    expect((await reservationRow(runId)).state).toBe('released')
+  })
+
+  it.each([false, true])('preDispatchと取消の競合後に予約が残らない（送信開始が先=%s）', async (dispatchFirst) => {
+    const { runId } = await confirmedRun()
+    const stub = await startC2LocalStub()
+    const boundary = Promise.withResolvers()
+    const resume = Promise.withResolvers()
+    let pauseAtCommit = false
+    let dispatchPid
+    const pool = observePool(pools.app, async (client, sql, params) => {
+      const result = await client.query(sql, params)
+      if (dispatchFirst && sql.includes("set outcome='dispatch_started'")) {
+        dispatchPid = client.processID
+        boundary.resolve()
+        await resume.promise
+      }
+      if (!dispatchFirst && sql.includes('update siso.budget_reservations set attempt_id')) pauseAtCommit = true
+      if (pauseAtCommit && sql === 'commit') {
+        pauseAtCommit = false
+        boundary.resolve()
+        await resume.promise
+      }
+      return result
+    })
+    const worker = processC2Run({ pool, runId, storageRoot, localStub: { host: '127.0.0.1', port: stub.port } })
+    let cancellation
+    try {
+      await Promise.race([
+        boundary.promise,
+        worker.then(() => { throw new Error('競合境界の前にWorkerが終了しました') }),
+      ])
+      cancellation = cancelC2Run(pools.app, runId)
+      if (dispatchFirst) await waitForBlockedBy(dispatchPid)
+      else expect(await cancellation).toBe(true)
+      resume.resolve()
+      expect(await cancellation).toBe(true)
+      await worker
+      expect((await runRow(runId)).status).toBe('cancelled')
+      expect((await reservationRow(runId)).state).toBe(dispatchFirst ? 'uncertain' : 'released')
+      expect(stub.entries).toHaveLength(dispatchFirst ? 1 : 0)
+      expect(await artifactsFor(runId)).toHaveLength(0)
+    } finally {
+      resume.resolve()
+      await Promise.allSettled([worker, cancellation])
+      await stub.close()
+    }
+  })
+
+  it('C1の取消APIは従来どおり取消・重複取消・終了済みの拒否を返す', async () => {
+    const fx = await seedC2Fixture(pools.admin, storageRoot)
+    const { rows: [run] } = await pools.admin.query(
+      `insert into siso.runs (kind, source_id, input_version, original_file_id, status, created_by)
+       values ('ocr_evaluate',$1,1,$2,'pending',$3) returning id`,
+      [fx.sourceId, fx.originalFileId, fx.actorId],
+    )
+    const auth = await import('../../src/auth/auth.ts')
+    const db = await import('../../src/db/connection.ts')
+    const authSpy = vi.spyOn(auth, 'getAuth').mockReturnValue({ api: { getSession: async () => ({ user: actorOf(fx) }) } })
+    const dbSpy = vi.spyOn(db, 'getDatabase').mockReturnValue(drizzle(pools.app))
+    try {
+      const { default: handler } = await import('../../src/api/runs/[id]/cancel.post.ts')
+      const input = { req: new Request('http://127.0.0.1/api/runs/cancel', { method: 'POST' }), context: { params: { id: run.id } } }
+      for (let i = 0; i < 2; i++) {
+        const response = await handler(input)
+        expect(response.status).toBe(200)
+        expect(await response.json()).toMatchObject({ id: run.id, kind: 'ocr_evaluate', status: 'cancelled' })
+      }
+      const finished = await handler({ ...input, context: { params: { id: fx.ocrRunId } } })
+      expect(finished.status).toBe(409)
+      expect(await finished.json()).toMatchObject({ error: { code: 'RUN_NOT_CANCELLABLE' } })
+    } finally {
+      authSpy.mockRestore()
+      dbSpy.mockRestore()
+    }
+  })
+
+  it.each([
+    ['40P01', false, 3],
+    ['40001', false, 3],
+    ['23514', false, 1],
+    ['40001', true, 1],
+    ['ECONNRESET', true, 1],
+  ])('SQLSTATE %s、COMMIT時=%s の試行回数は %i 回', async (code, atCommit, expected) => {
+    let attempts = 0
+    const connections = new Set()
+    const error = Object.assign(new Error('テスト用エラー'), { code })
+    const pool = observePool(pools.app, async (client, sql, params) => {
+      if (sql === 'begin') connections.add(client.processID)
+      if (atCommit && sql === 'commit') {
+        if (code === 'ECONNRESET') await client.query(sql)
+        throw error
+      }
+      return client.query(sql, params)
+    })
+    await expect(withTx(pool, async () => {
+      attempts++
+      if (!atCommit) throw error
+    })).rejects.toBe(error)
+    expect(attempts).toBe(expected)
+    expect(connections.size).toBe(expected)
+  })
+
+  it('内側の独立したトランザクションを含む処理を再実行しない', async () => {
+    let outer = 0
+    let inner = 0
+    const error = Object.assign(new Error('テスト用エラー'), { code: '40P01' })
+    await expect(withTx(pools.app, async () => {
+      outer++
+      await withTx(pools.app, async () => {
+        inner++
+        throw error
+      })
+    })).rejects.toBe(error)
+    expect({ outer, inner }).toEqual({ outer: 1, inner: 1 })
+  })
+
   it('同一Runへ2つのWorkerが同時実行されても新規HTTP送信・Attempt・精算・成果は1回ずつで、敗者側は予約を解放しない', async () => {
     const stub = await startC2LocalStub({ behavior: { mode: 'delay', delayMs: 200 } })
     try {
