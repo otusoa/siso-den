@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import dns from 'node:dns/promises'
 import fs from 'node:fs'
-import { createHash } from 'node:crypto'
+import { randomUUID, createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { run } from 'graphile-worker'
 import { makePools, DUMMY_SECRET, stubControl } from '../../src/lib.mjs'
@@ -43,7 +43,7 @@ async function makeFx(tag, opts = {}) {
   await ensureAccountForBudget(pools.admin, { label: accountLabel, limitCents: opts.accountLimitCents ?? 1000 })
   const priceScope = `ps-${base.tag}`
   await pools.admin.query(`insert into c2_poc.price_master_current (scope, version) values ($1,'price-v1')`, [priceScope])
-  const mkReq = (over = {}) => ({ inputVersion: 1, ocrRunId: base.ocrRunId, profileKey, purpose: 'ocr_evaluate', priceScope, budgetAccountLabel: accountLabel, budgetLimitCents: opts.budgetLimitCents ?? 1000, maxRequestCents: 100, targets: [{ lineId: 'line-1', page: 1 }], ...over })
+  const mkReq = (over = {}) => ({ sourceId: base.sourceId, inputVersion: 1, ocrRunId: base.ocrRunId, profileKey, purpose: 'ocr_evaluate', priceScope, budgetAccountLabel: accountLabel, budgetLimitCents: opts.budgetLimitCents ?? 1000, maxRequestCents: 100, targets: [{ lineId: 'line-1', page: 1 }], ...over })
   return { base, profileKey, accountLabel, priceScope, mkReq }
 }
 
@@ -221,8 +221,9 @@ describe('S8: PoC-G 総合E2E・回帰（Vitest Integration）', () => {
     expect((await stubControl('/__control/stats')).total - bc).toBe(0)
 
     // 後日調整の冪等（2セントで確定後に重複適用）
-    await runWithTx(pools.app, (tx) => appendCostAdjustmentInTx(tx, { runId: cC.runId, confirmedCostCents: 2, adjustmentId: 's8-adj' }))
-    await runWithTx(pools.app, (tx) => appendCostAdjustmentInTx(tx, { runId: cC.runId, confirmedCostCents: 2, adjustmentId: 's8-adj' }))
+    const s8AdjKey = `s8-adj-${cC.runId.slice(0, 8)}`
+    await runWithTx(pools.app, (tx) => appendCostAdjustmentInTx(tx, { runId: cC.runId, confirmedCostCents: 2, adjustmentId: s8AdjKey }))
+    await runWithTx(pools.app, (tx) => appendCostAdjustmentInTx(tx, { runId: cC.runId, confirmedCostCents: 2, adjustmentId: s8AdjKey }))
     const accC = (await pools.admin.query(`select spent_cents, uncertain_cents from c2_poc.budget_accounts where label=$1`, [fxC.accountLabel])).rows[0]
     expect(accC.spent_cents).toBe(2)
     expect(accC.uncertain_cents).toBe(0)
@@ -260,7 +261,9 @@ describe('S8: PoC-G 総合E2E・回帰（Vitest Integration）', () => {
     expect((await stubControl('/__control/stats')).total - stubB).toBe(0)
 
     // 既存QA-08 stub / QA-09 / QA-10 の node:test を子プロセスで実行（実APIキー環境変数を除去しDBも使わない）
-    const envClean = { ...process.env, MOONSHOT_API_KEY: '', OPENCODE_API_KEY: '', DASHSCOPE_API_KEY: '', GEMINI_API_KEY: '', SISO_EVALUATION_USE_OPENCODE: 'false' }
+    const { MOONSHOT_BASE_URL: _dropBase, ...envRest } = process.env
+    void _dropBase
+    const envClean = { ...envRest, MOONSHOT_API_KEY: '', OPENCODE_API_KEY: '', DASHSCOPE_API_KEY: '', GEMINI_API_KEY: '', SISO_EVALUATION_USE_OPENCODE: 'false' }
     const t0 = performance.now()
     const r = spawnSync(process.execPath, ['--test', 'src/evaluation/providers/providers.test.ts', 'src/evaluation/providers/qa09.test.ts', 'src/evaluation/providers/qa10-prompt.test.ts', 'src/evaluation/providers/qa10-metrics.test.ts'], { cwd: `${REPO}/apps/server`, env: envClean, encoding: 'utf8', timeout: 180_000 })
     const wallMs = Math.round(performance.now() - t0)
@@ -275,5 +278,5 @@ describe('S8: PoC-G 総合E2E・回帰（Vitest Integration）', () => {
     const labelSha = h(`${REPO}/.data/ocr-qa-09/labels.json`)
     expect(labelSha).toBe('2079a9a6f44e2af99ee1b7fc7915390964efb0c8dace12024341d4bbab641bb7')
     recordMetric('s8-qa-fixed-dataset-immutable', { labelsSha256: labelSha, c1MockOnlyExternalFetch: 0 })
-  })
+  }, 180_000) // 入れ子の node --test 4ファイル子プロセス実行時間を確保（成否判定は r.status===0 と各assertで担保し弱めない）
 })

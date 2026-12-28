@@ -1,6 +1,6 @@
 {
   "stage": "S4",
-  "recordedAt": "2026-12-28T08:35:46.063Z",
+  "recordedAt": "2026-12-28T09:49:37.524Z",
   "gitHead": "def9a4796d13c6433c5cc3964fce810b65c3895b",
   "stagePoC": "PoC-C",
   "fixtureIds": [
@@ -46,9 +46,9 @@
       {
         "name": "Preview生成：サーバー側固定入力・15分TTL・表示DTOにBase64/Evidenceがなく、クライアント本文/Base64/digestは拒否",
         "status": "pass",
-        "ms": 105,
+        "ms": 422,
         "detail": {
-          "previewId": "045eff06-6fc2-472e-8274-7c4210332693",
+          "previewId": "b2242777-b16c-4648-a8b6-e2092fc03537",
           "ttlMs": 900000,
           "clientForgeryRejected": 3
         }
@@ -56,7 +56,7 @@
       {
         "name": "DB権限・トリガー：アプリロール/管理者ともPreview不変列を書き換えられず、DELETEもできない",
         "status": "pass",
-        "ms": 109,
+        "ms": 355,
         "detail": {
           "appColumnUpdateBlocked": true,
           "adminTriggerBlocked": true,
@@ -66,9 +66,9 @@
       {
         "name": "正常Consent Confirm：Consent消費・Run・Graphile Job・予算予約が同一Txで1回だけ作られる",
         "status": "pass",
-        "ms": 130,
+        "ms": 571,
         "detail": {
-          "runId": "845a42b5-0b09-4041-96ea-17c7c7658d5b",
+          "runId": "e9ab3b90-2d18-4632-8316-b0efe47e01d2",
           "jobCount": 1,
           "reservationState": "reserved",
           "consumedOnce": true
@@ -77,7 +77,7 @@
       {
         "name": "10要素変更（Confirm経路）：1原典〜10価格版の各変更・クライアント改変で旧Consentは使えず新規Run/消費0",
         "status": "pass",
-        "ms": 528,
+        "ms": 2176,
         "detail": [
           {
             "item": "1-original",
@@ -144,7 +144,7 @@
       {
         "name": "Preview TTL 15分超過・期限境界ではConfirm拒否・新Preview要求",
         "status": "pass",
-        "ms": 1759,
+        "ms": 1970,
         "detail": {
           "expiredConfirmStatus": 410,
           "shortExpiryConfirmStatus": 410,
@@ -154,7 +154,7 @@
       {
         "name": "N並行Confirm（20並行）：Run/Job/予約/Consent消費は最大1回、敗者は全て409",
         "status": "pass",
-        "ms": 339,
+        "ms": 783,
         "detail": {
           "parallelCount": 20,
           "winners": 1,
@@ -169,7 +169,7 @@
       {
         "name": "Confirm応答喪失：POST再送は基本409、GETで消費先Runを照合。冪等キー付き再試行も同じRunのみ",
         "status": "pass",
-        "ms": 115,
+        "ms": 356,
         "detail": {
           "firstStatus": 201,
           "getLookupRunMatches": true,
@@ -181,7 +181,7 @@
       {
         "name": "Confirm rollback原子性：Consent消費直前のDB障害でRun・Graphile Job・予算予約・台帳が全てROLLBACKされる（同一Tx参加の実証）",
         "status": "pass",
-        "ms": 84,
+        "ms": 247,
         "detail": {
           "faultAfterStepsReached": "injected_fault_at_consume_after_run_job_budget",
           "consumedAfterRollback": false,
@@ -195,7 +195,7 @@
       {
         "name": "Pre-Run拒否（AUTHZ・Rights禁止）：偽Runを作らずc2_poc.decisionsに理由付きで記録し、stub受信0",
         "status": "pass",
-        "ms": 102,
+        "ms": 383,
         "detail": {
           "authzDecisionRow": {
             "run_id": null,

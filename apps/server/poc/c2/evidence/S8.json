@@ -1,0 +1,160 @@
+{
+  "stage": "S8",
+  "recordedAt": "2026-12-28T09:46:47.383Z",
+  "stageId": "S8",
+  "timestamp": "2026-12-28T09:46:47.383Z",
+  "gitHead": "def9a4796d13c6433c5cc3964fce810b65c3895b",
+  "pocLabel": "PoC-G",
+  "runner": "vitest@5.1.2（isolated .dataからread-onlyマウント・internal Docker network内で実行）",
+  "commands": [
+    "docker compose exec -T worker node .../run-vitest-stage.mjs S8 tests-vitest/s8/**/*.test.mjs"
+  ],
+  "includeGlob": "tests-vitest/s8/**/*.test.mjs",
+  "fileParallelism": false,
+  "wallTimeMs": 137003,
+  "fixtureIds": [],
+  "expected": {
+    "testsPassAll": true,
+    "denyStubDeltaZeroOnDenyCases": true,
+    "externalEgressBlocked": true
+  },
+  "actual": {
+    "total": 6,
+    "passed": 6,
+    "failed": 0,
+    "skipped": 0,
+    "vitestExitCode": 0,
+    "stubCounts": {
+      "before": {
+        "all": 52,
+        "p8080": 52,
+        "p8081": 0
+      },
+      "after": {
+        "all": 54,
+        "p8080": 54,
+        "p8081": 0
+      },
+      "deltaAll": 2,
+      "deltaPrimary8080": 2,
+      "deltaSecondary8081": 0
+    },
+    "egressCheckAtRunStart": {
+      "defaultIpv4Routes": 0,
+      "blocked": true
+    }
+  },
+  "tests": [
+    {
+      "name": "S8: PoC-G 総合E2E・回帰（Vitest Integration） 正常E2E：Preview→Consent→Confirm→Graphile Run/Job→Worker→Attempt→PDP→Guarded Fetch→stub→Usage/Settlement→Artifact/Provenance",
+      "status": "passed",
+      "durationMs": 338.3606960000034,
+      "failureMessages": []
+    },
+    {
+      "name": "S8: PoC-G 総合E2E・回帰（Vitest Integration） 権利拒否・unknown・Provider/モデル不整合：Preview拒否またはDispatch拒否で禁止stub受信0、model応答違いは費用のみ記録し成果確定せず",
+      "status": "passed",
+      "durationMs": 270.3616519999923,
+      "failureMessages": []
+    },
+    {
+      "name": "S8: PoC-G 総合E2E・回帰（Vitest Integration） Preview 10要素変更（Confirm／Dispatch両段階）：旧Consentによる送信はConfirmで拒否、確定後のOCR文字列改変もWorkerで拒否（HTTP 0）",
+      "status": "passed",
+      "durationMs": 767.937975000008,
+      "failureMessages": []
+    },
+    {
+      "name": "S8: PoC-G 総合E2E・回帰（Vitest Integration） Consent期限・二重・応答喪失／AUTH剥奪／予算不足・並行予算競合／Guarded mismatch／redirect・SSRF・記録失敗の主要シナリオ",
+      "status": "passed",
+      "durationMs": 549.3431700000074,
+      "failureMessages": []
+    },
+    {
+      "name": "S8: PoC-G 総合E2E・回帰（Vitest Integration） worker crash/timeout/unknown回収と後日調整・合成namespace分離（許諾済み実史料そのものはnot-run）",
+      "status": "passed",
+      "durationMs": 152.1733799999929,
+      "failureMessages": []
+    },
+    {
+      "name": "S8: PoC-G 総合E2E・回帰（Vitest Integration） 回帰：C1製品Taskのmock-only（専用DB・ダミー設定下）と既存QA-08 stub/QA-09/10オフラインnode:test・固定データhash不変",
+      "status": "passed",
+      "durationMs": 34671.96212699999,
+      "failureMessages": []
+    }
+  ],
+  "metrics": [
+    {
+      "key": "s8-full-chain-happy-path",
+      "value": {
+        "graphileJobConfirmed": true,
+        "stubDelta": 1,
+        "bodyShaMatchesPreview": true,
+        "spentCents": 1,
+        "artifactCount": 1
+      },
+      "at": "2026-12-28T09:46:08.900Z"
+    },
+    {
+      "key": "s8-model-mismatch-no-fallback",
+      "value": {
+        "stubReceived": 1,
+        "artifactConfirmed": false,
+        "costRecordedCents": 1
+      },
+      "at": "2026-12-28T09:46:09.172Z"
+    },
+    {
+      "key": "s8-ten-mutations-e2e",
+      "value": {
+        "confirmRejectedCount": 10,
+        "postConfirmOcrChangeHttpDelta": 0
+      },
+      "at": "2026-12-28T09:46:09.940Z"
+    },
+    {
+      "key": "s8-scenario-group-core",
+      "value": {
+        "doubleConfirmStatus": 409,
+        "budgetShortStatus": 503,
+        "parallelBudgetConfirmWins": 2,
+        "guardMismatchHttp": false
+      },
+      "at": "2026-12-28T09:46:10.489Z"
+    },
+    {
+      "key": "s8-recovery-adjustment-and-namespace",
+      "value": {
+        "realPermittedSourceFixture": "not-run（外部AI送信許諾根拠なし）",
+        "crossNamespaceMixedRejected": true,
+        "postAdjustmentSpent": 2
+      },
+      "at": "2026-12-28T09:46:10.642Z"
+    },
+    {
+      "key": "s8-existing-offline-regression",
+      "value": {
+        "command": "node --test providers.test.ts qa09.test.ts qa10-prompt.test.ts qa10-metrics.test.ts (no real keys, no DB)",
+        "exitCode": 0,
+        "wallMs": 34619,
+        "summaryLines": [
+          "ℹ tests 32",
+          "ℹ pass 32",
+          "ℹ fail 0",
+          "ℹ duration_ms 34577.744991"
+        ]
+      },
+      "at": "2026-12-28T09:46:47.243Z"
+    },
+    {
+      "key": "s8-qa-fixed-dataset-immutable",
+      "value": {
+        "labelsSha256": "2079a9a6f44e2af99ee1b7fc7915390964efb0c8dace12024341d4bbab641bb7",
+        "c1MockOnlyExternalFetch": 0
+      },
+      "at": "2026-12-28T09:46:47.246Z"
+    }
+  ],
+  "rawVitestTail": "JSON report written to /tmp/vitest-stage-S8.json\n\n",
+  "verdict": "pass",
+  "proceedToNextStage": true
+}

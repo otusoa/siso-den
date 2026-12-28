@@ -45,7 +45,7 @@ async function readyRun(tag) {
   const priceScope = `ps-${base.tag}`
   await pools.admin.query(`insert into c2_poc.price_master_current (scope, version) values ($1,'price-v1')`, [priceScope])
   const pv = await createPreview(pools.app, base.actorId, {
-    inputVersion: 1, ocrRunId: base.ocrRunId, profileKey, purpose: 'ocr_evaluate', priceScope,
+    sourceId: base.sourceId, inputVersion: 1, ocrRunId: base.ocrRunId, profileKey, purpose: 'ocr_evaluate', priceScope,
     budgetAccountLabel: accountLabel, budgetLimitCents: 1000, maxRequestCents: 100, targets: [{ lineId: 'line-1', page: 1 }],
   })
   expect(pv.status, `preview ${tag}`).toBe(201)

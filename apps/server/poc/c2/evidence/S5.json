@@ -1,8 +1,8 @@
 {
   "stage": "S5",
-  "recordedAt": "2026-12-28T08:58:11.544Z",
+  "recordedAt": "2026-12-28T09:50:46.650Z",
   "stageId": "S5",
-  "timestamp": "2026-12-28T08:58:11.543Z",
+  "timestamp": "2026-12-28T09:50:46.649Z",
   "gitHead": "def9a4796d13c6433c5cc3964fce810b65c3895b",
   "pocLabel": "PoC-D",
   "runner": "vitest@5.1.2（isolated .dataからread-onlyマウント・internal Docker network内で実行）",
@@ -11,9 +11,9 @@
   ],
   "includeGlob": "tests-vitest/s5/**/*.test.mjs",
   "fileParallelism": false,
-  "wallTimeMs": 99851,
+  "wallTimeMs": 54775,
   "fixtureIds": [
-    "run:27661e94-ad24-464a-876e-078508cc7864"
+    "run:beade5c3-21d1-4586-a4e3-c2b970aa27ce"
   ],
   "expected": {
     "testsPassAll": true,
@@ -28,13 +28,13 @@
     "vitestExitCode": 0,
     "stubCounts": {
       "before": {
-        "all": 9,
-        "p8080": 9,
+        "all": 54,
+        "p8080": 54,
         "p8081": 0
       },
       "after": {
-        "all": 18,
-        "p8080": 18,
+        "all": 63,
+        "p8080": 63,
         "p8081": 0
       },
       "deltaAll": 9,
@@ -50,67 +50,67 @@
     {
       "name": "S5: Guarded Fetch・SSRF/DNS・送信前記録commit（Vitest Integration） 許可ケースのみstubへ1回到達し、受信body hashがPreview承認値と一致し、lookup pinが検査IPを返す",
       "status": "passed",
-      "durationMs": 188.77315599999565,
+      "durationMs": 675.344334999998,
       "failureMessages": []
     },
     {
       "name": "S5: Guarded Fetch・SSRF/DNS・送信前記録commit（Vitest Integration） URL/scheme/path/userinfo/末尾ドット/非許可port/method/header(CRLF・Host・未知・Bearer)/body/model/Provider変更を全て事前拒否（stub 0件）",
       "status": "passed",
-      "durationMs": 1030.0656529999978,
+      "durationMs": 3819.4064,
       "failureMessages": []
     },
     {
       "name": "S5: Guarded Fetch・SSRF/DNS・送信前記録commit（Vitest Integration） PDP allowでも deny/unknown/exception/policyVersion不一致で禁止HTTPが0件・予約は全額返却",
       "status": "passed",
-      "durationMs": 354.4687089999934,
+      "durationMs": 928.3091099999983,
       "failureMessages": []
     },
     {
       "name": "S5: Guarded Fetch・SSRF/DNS・送信前記録commit（Vitest Integration） 301/302/307/308リダイレクトは追従せず、追従先受信ポート8081の受信件数は0件",
       "status": "passed",
-      "durationMs": 428.50553900000523,
+      "durationMs": 1189.0477299999984,
       "failureMessages": []
     },
     {
       "name": "S5: Guarded Fetch・SSRF/DNS・送信前記録commit（Vitest Integration） DNS/SSRF：private/loopback/link-local/ULA/metadata/IPv4-mapped/混合Aレコード/localhostを拒否（実外部DNS不使用）",
       "status": "passed",
-      "durationMs": 5.92642399999022,
+      "durationMs": 15.335300999999163,
       "failureMessages": []
     },
     {
       "name": "S5: Guarded Fetch・SSRF/DNS・送信前記録commit（Vitest Integration） Guarded Fetch経由のSSRF解決結果（metadata/private IP）もstub受信0で拒否される",
       "status": "passed",
-      "durationMs": 274.8461249999964,
+      "durationMs": 705.6353690000033,
       "failureMessages": []
     },
     {
       "name": "S5: Guarded Fetch・SSRF/DNS・送信前記録commit（Vitest Integration） DNS rebinding相当：検査後に解決結果が変わっても接続lookupは検査済みIPへ固定され、再解決しない",
       "status": "passed",
-      "durationMs": 88.03024799999548,
+      "durationMs": 208.19325299999764,
       "failureMessages": []
     },
     {
       "name": "S5: Guarded Fetch・SSRF/DNS・送信前記録commit（Vitest Integration） timeout・通信中断・到達不明はunknown＋費用uncertain（0円扱いせず保守移動・再送なし）",
       "status": "passed",
-      "durationMs": 1082.823218000005,
+      "durationMs": 1306.5021539999943,
       "failureMessages": []
     },
     {
       "name": "S5: Guarded Fetch・SSRF/DNS・送信前記録commit（Vitest Integration） Abortは送信前ならfailed_before_dispatch＋全額返却で0件、送信開始後ならunknown・保守uncertain",
       "status": "passed",
-      "durationMs": 991.8309809999919,
+      "durationMs": 1065.5760549999977,
       "failureMessages": []
     },
     {
       "name": "S5: Guarded Fetch・SSRF/DNS・送信前記録commit（Vitest Integration） 送信前記録のDB commitが失敗した場合、ローカルstub受信件数は厳密に0・予約も返却される",
       "status": "passed",
-      "durationMs": 286.9129819999944,
+      "durationMs": 281.8119119999974,
       "failureMessages": []
     },
     {
       "name": "S5: Guarded Fetch・SSRF/DNS・送信前記録commit（Vitest Integration） 依存境界AST検査：既存srcではguarded-http以外の直接通信0件、迂回コードのサンプルは検出される",
       "status": "passed",
-      "durationMs": 2238.985965,
+      "durationMs": 2553.6368839999996,
       "failureMessages": []
     }
   ],
@@ -118,13 +118,13 @@
     {
       "key": "s5-allow-pinned",
       "value": {
-        "fixtureId": "run:27661e94-ad24-464a-876e-078508cc7864",
-        "bodySha256": "b050c88e0e1e0e9f119c3eadf120786da6a76e7d3a899ec5e350a54bfeb0c1a1",
+        "fixtureId": "run:beade5c3-21d1-4586-a4e3-c2b970aa27ce",
+        "bodySha256": "7d348cf6efcb2aaf8729f817b32b0fc30a75263d99d24ff16d10a1908b3310e8",
         "pinnedIp": "192.168.32.4",
         "lookupCalls": 1,
         "receivedDelta": 1
       },
-      "at": "2026-12-28T08:58:02.039Z"
+      "at": "2026-12-28T09:50:34.306Z"
     },
     {
       "key": "s5-request-mismatch-rejections",
@@ -132,7 +132,7 @@
         "count": 15,
         "allStubDeltaZero": true
       },
-      "at": "2026-12-28T08:58:03.069Z"
+      "at": "2026-12-28T09:50:38.120Z"
     },
     {
       "key": "s5-pdp-deny-exceptions",
@@ -141,7 +141,7 @@
         "stubReceived": 0,
         "reservationReleased": true
       },
-      "at": "2026-12-28T08:58:03.424Z"
+      "at": "2026-12-28T09:50:39.056Z"
     },
     {
       "key": "s5-redirects-not-followed",
@@ -166,7 +166,7 @@
         ],
         "redirectTargetReceived": 0
       },
-      "at": "2026-12-28T08:58:03.852Z"
+      "at": "2026-12-28T09:50:40.244Z"
     },
     {
       "key": "s5-ssrf-vectors-rejected",
@@ -175,7 +175,7 @@
         "mixedRecordsRejected": true,
         "numericNormalized": true
       },
-      "at": "2026-12-28T08:58:03.859Z"
+      "at": "2026-12-28T09:50:40.262Z"
     },
     {
       "key": "s5-dns-injection-denials",
@@ -183,7 +183,7 @@
         "vectors": 3,
         "stubReceived": 0
       },
-      "at": "2026-12-28T08:58:04.133Z"
+      "at": "2026-12-28T09:50:40.967Z"
     },
     {
       "key": "s5-dns-rebinding-pinned",
@@ -192,7 +192,7 @@
         "liveResolverCalls": 1,
         "liveConnectedToStub": true
       },
-      "at": "2026-12-28T08:58:04.222Z"
+      "at": "2026-12-28T09:50:41.176Z"
     },
     {
       "key": "s5-timeout-and-reset-unknown",
@@ -200,7 +200,7 @@
         "timeoutConservativeUncertainCents": 5,
         "resetState": "unknown"
       },
-      "at": "2026-12-28T08:58:07.818Z"
+      "at": "2026-12-28T09:50:42.482Z"
     },
     {
       "key": "s5-abort-states",
@@ -209,7 +209,7 @@
         "duringCommState": "unknown",
         "duringCostState": "uncertain"
       },
-      "at": "2026-12-28T08:58:08.809Z"
+      "at": "2026-12-28T09:50:43.548Z"
     },
     {
       "key": "s5-pre-record-commit-failure",
@@ -218,7 +218,7 @@
         "attemptsPersisted": 0,
         "reservationReleased": true
       },
-      "at": "2026-12-28T08:58:09.098Z"
+      "at": "2026-12-28T09:50:43.830Z"
     },
     {
       "key": "s5-static-dependency-boundary",
@@ -227,7 +227,7 @@
         "unguardedViolations": 0,
         "syntheticBypassSamplesDetected": 5
       },
-      "at": "2026-12-28T08:58:11.337Z"
+      "at": "2026-12-28T09:50:46.384Z"
     }
   ],
   "rawVitestTail": "JSON report written to /tmp/vitest-stage-S5.json\n\n",

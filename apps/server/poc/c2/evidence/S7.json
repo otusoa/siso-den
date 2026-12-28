@@ -1,0 +1,279 @@
+{
+  "stage": "S7",
+  "recordedAt": "2026-12-28T09:54:19.614Z",
+  "stageId": "S7",
+  "timestamp": "2026-12-28T09:54:19.613Z",
+  "gitHead": "def9a4796d13c6433c5cc3964fce810b65c3895b",
+  "pocLabel": "PoC-F",
+  "runner": "vitest@5.1.2（isolated .dataからread-onlyマウント・internal Docker network内で実行）",
+  "commands": [
+    "docker compose exec -T worker node .../run-vitest-stage.mjs S7 tests-vitest/s7/**/*.test.mjs"
+  ],
+  "includeGlob": "tests-vitest/s7/**/*.test.mjs",
+  "fileParallelism": false,
+  "wallTimeMs": 48907,
+  "fixtureIds": [],
+  "expected": {
+    "testsPassAll": true,
+    "denyStubDeltaZeroOnDenyCases": true,
+    "externalEgressBlocked": true
+  },
+  "actual": {
+    "total": 7,
+    "passed": 7,
+    "failed": 0,
+    "skipped": 0,
+    "vitestExitCode": 0,
+    "stubCounts": {
+      "before": {
+        "all": 71,
+        "p8080": 71,
+        "p8081": 0
+      },
+      "after": {
+        "all": 72,
+        "p8080": 72,
+        "p8081": 0
+      },
+      "deltaAll": 1,
+      "deltaPrimary8080": 1,
+      "deltaSecondary8081": 0
+    },
+    "egressCheckAtRunStart": {
+      "defaultIpv4Routes": 0,
+      "blocked": true
+    }
+  },
+  "tests": [
+    {
+      "name": "S7: AUTH・権限剥奪・予算競合（Vitest Integration） 実Better AuthのsignUp/signIn/getSession・cookieCache無効下のrole/stopped即時反映・停止中の新規ログイン拒否を確認",
+      "status": "passed",
+      "durationMs": 442.1287020000018,
+      "failureMessages": []
+    },
+    {
+      "name": "S7: AUTH・権限剥奪・予算競合（Vitest Integration） ロール×visibility 9通り：閲覧権限と外部送信権限が別で、memberはmember可視でも外部送信不可",
+      "status": "passed",
+      "durationMs": 427.34139599999617,
+      "failureMessages": []
+    },
+    {
+      "name": "S7: AUTH・権限剥奪・予算競合（Vitest Integration） Preview所有者束縛とowner限定管理：他人のPreviewを有効な研究者が横取りConfirmできず、Rights/Profile管理はownerのみ",
+      "status": "passed",
+      "durationMs": 90.08253400000103,
+      "failureMessages": []
+    },
+    {
+      "name": "S7: AUTH・権限剥奪・予算競合（Vitest Integration） Preview→Confirm間の権限・条件変化（降格・stopped・visibility昇格・Rights禁止・期限切れ）でConfirm拒否・0 Run・0 HTTP",
+      "status": "passed",
+      "durationMs": 348.8373169999977,
+      "failureMessages": []
+    },
+    {
+      "name": "S7: AUTH・権限剥奪・予算競合（Vitest Integration） Confirm→dispatch間の権限・条件変化（降格・stopped・visibility・Rights新規禁止・取消・期限切れ）でHTTP 0・未送信予約は全額解放",
+      "status": "passed",
+      "durationMs": 2188.4611829999994,
+      "failureMessages": []
+    },
+    {
+      "name": "S7: AUTH・権限剥奪・予算競合（Vitest Integration） 複数接続・複数プールからの並行予約とlimit上書き防止・二重予約・二重返却・部分精算",
+      "status": "passed",
+      "durationMs": 112.04645699999674,
+      "failureMessages": []
+    },
+    {
+      "name": "S7: AUTH・権限剥奪・予算競合（Vitest Integration） 予算/Registry正本DB障害時はConfirmもWorkerもFail-Closedで新規送信0、HTTP中にidle in transactionがないこと",
+      "status": "passed",
+      "durationMs": 6276.222733999995,
+      "failureMessages": []
+    }
+  ],
+  "metrics": [
+    {
+      "key": "s7-real-better-auth-session",
+      "value": {
+        "roleReflectedImmediately": true,
+        "stoppedReflected": true,
+        "newSignInWhenStoppedBlocked": true
+      },
+      "at": "2026-12-28T09:54:10.077Z"
+    },
+    {
+      "key": "s7-role-visibility-matrix",
+      "value": {
+        "matrix": [
+          {
+            "role": "owner",
+            "visibility": "member",
+            "mayRead": true,
+            "canRequestExternal": true
+          },
+          {
+            "role": "owner",
+            "visibility": "researcher",
+            "mayRead": true,
+            "canRequestExternal": true
+          },
+          {
+            "role": "owner",
+            "visibility": "owner",
+            "mayRead": true,
+            "canRequestExternal": true
+          },
+          {
+            "role": "researcher",
+            "visibility": "member",
+            "mayRead": true,
+            "canRequestExternal": true
+          },
+          {
+            "role": "researcher",
+            "visibility": "researcher",
+            "mayRead": true,
+            "canRequestExternal": true
+          },
+          {
+            "role": "researcher",
+            "visibility": "owner",
+            "mayRead": false,
+            "canRequestExternal": false
+          },
+          {
+            "role": "member",
+            "visibility": "member",
+            "mayRead": true,
+            "canRequestExternal": false
+          },
+          {
+            "role": "member",
+            "visibility": "researcher",
+            "mayRead": false,
+            "canRequestExternal": false
+          },
+          {
+            "role": "member",
+            "visibility": "owner",
+            "mayRead": false,
+            "canRequestExternal": false
+          }
+        ],
+        "allowedCount": 5
+      },
+      "at": "2026-12-28T09:54:10.505Z"
+    },
+    {
+      "key": "s7-preview-owner-binding-and-management-acl",
+      "value": {
+        "hijackStatus": 403,
+        "actionsChecked": 5
+      },
+      "at": "2026-12-28T09:54:10.595Z"
+    },
+    {
+      "key": "s7-preview-to-confirm-revocations",
+      "value": {
+        "results": [
+          {
+            "variant": "role_demote",
+            "status": 403,
+            "code": "AUTHZ_REVOKED"
+          },
+          {
+            "variant": "stopped",
+            "status": 403,
+            "code": "AUTHZ_REVOKED"
+          },
+          {
+            "variant": "visibility_up",
+            "status": 403,
+            "code": "AUTHZ_REVOKED"
+          },
+          {
+            "variant": "rights_prohibit",
+            "status": 409,
+            "code": "RIGHTS_REVISION_CHANGED"
+          },
+          {
+            "variant": "preview_expired",
+            "status": 404,
+            "code": "PREVIEW_NOT_FOUND"
+          }
+        ]
+      },
+      "at": "2026-12-28T09:54:10.944Z"
+    },
+    {
+      "key": "s7-confirm-to-dispatch-revocations",
+      "value": {
+        "results": [
+          {
+            "variant": "role_demote",
+            "workerCode": "permission_denied",
+            "httpDelta": 0,
+            "reservationReleased": true
+          },
+          {
+            "variant": "stopped",
+            "workerCode": "permission_denied",
+            "httpDelta": 0,
+            "reservationReleased": true
+          },
+          {
+            "variant": "visibility_up",
+            "workerCode": "permission_denied",
+            "httpDelta": 0,
+            "reservationReleased": true
+          },
+          {
+            "variant": "rights_new_prohibit",
+            "workerCode": "preconditions_changed",
+            "httpDelta": 0,
+            "reservationReleased": true
+          },
+          {
+            "variant": "cancelled_run",
+            "workerCode": "RUN_ALREADY_cancelled",
+            "httpDelta": 0,
+            "reservationReleased": true
+          },
+          {
+            "variant": "consent_expired_before_dispatch",
+            "httpDelta": 0,
+            "code": "PRE_DISPATCH_RECHECK_DENIED"
+          }
+        ],
+        "expiredConsentAfterDelayHttp": 0
+      },
+      "at": "2026-12-28T09:54:13.133Z"
+    },
+    {
+      "key": "s7-budget-concurrency",
+      "value": {
+        "parallelRequests": 12,
+        "successfulReservations": 5,
+        "limitStayed": 100,
+        "totalCommittedAfterPartialSettle": 87
+      },
+      "at": "2026-12-28T09:54:13.245Z"
+    },
+    {
+      "key": "s7-db-outage-and-no-tx-during-http",
+      "value": {
+        "confirmOutageRollbackError": "42501",
+        "dispatchOutageHttpDelta": 0,
+        "idleInTransactionDuringHttp": 0,
+        "timeoutOutcome": "unknown",
+        "sessionStates": [
+          {
+            "state": "idle",
+            "c": 6
+          }
+        ]
+      },
+      "at": "2026-12-28T09:54:19.521Z"
+    }
+  ],
+  "rawVitestTail": "JSON report written to /tmp/vitest-stage-S7.json\n\n",
+  "verdict": "pass",
+  "proceedToNextStage": true
+}

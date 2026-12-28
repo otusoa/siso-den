@@ -44,7 +44,7 @@ async function makeFx(tag, opts = {}) {
   await ensureAccountForBudget(pools.admin, { label: accountLabel, limitCents: opts.budgetLimitCents ?? 1000 })
   const priceScope = `ps-${base.tag}`
   await pools.admin.query(`insert into c2_poc.price_master_current (scope, version) values ($1,'price-v1')`, [priceScope])
-  const mkReq = (over = {}) => ({ inputVersion: 1, ocrRunId: base.ocrRunId, profileKey, purpose: 'ocr_evaluate', priceScope, budgetAccountLabel: accountLabel, budgetLimitCents: opts.budgetLimitCents ?? 1000, maxRequestCents: 100, targets: [{ lineId: 'line-1', page: 1 }], ...over })
+  const mkReq = (over = {}) => ({ sourceId: base.sourceId, inputVersion: 1, ocrRunId: base.ocrRunId, profileKey, purpose: 'ocr_evaluate', priceScope, budgetAccountLabel: accountLabel, budgetLimitCents: opts.budgetLimitCents ?? 1000, maxRequestCents: 100, targets: [{ lineId: 'line-1', page: 1 }], ...over })
   return { base, profileKey, accountLabel, priceScope, mkReq }
 }
 
@@ -137,7 +137,7 @@ describe('S7: AUTH・権限剥奪・予算競合（Vitest Integration）', () =>
         const ok = isOwner(actor)
         expect(ok).toBe(expected)
         if (a === 'profile_register') {
-          const r = await insertProfileRevision(actor, pools.admin, makeC2ProfileBody(`prof-m-${u.id}`, 'm1'))
+          const r = await insertProfileRevision({ ...actor, pool: pools.admin }, pools.admin, makeC2ProfileBody(`prof-m-${u.id}`, 'm1'))
           expect(r.ok).toBe(expected)
         }
       }
@@ -234,7 +234,8 @@ describe('S7: AUTH・権限剥奪・予算競合（Vitest Integration）', () =>
 
     // 同一runIdの二重予約はreusedで二重加算されない
     const runDup = randomUUID()
-    await runWithTx(pools.app, (tx) => transitionCostInTx(tx, { runId: out[0].reservation.run_id, targetCostState: 'released' })) // 1枠解放
+    const releasedRunId = out[0].reservation.run_id
+    await runWithTx(pools.app, (tx) => transitionCostInTx(tx, { runId: releasedRunId, targetCostState: 'released' })) // 1枠解放
     const d1 = await runWithTx(pools.app, (tx) => reserveInTx(tx, { accountLabel: label, limitCents: 99999, runId: runDup, estimateCents: 20, maxRequestCents: 50 }))
     const d2 = await runWithTx(pools.app, (tx) => reserveInTx(tx, { accountLabel: label, limitCents: 99999, runId: runDup, estimateCents: 20, maxRequestCents: 50 }))
     expect(d1.ok && d2.ok && d2.reused).toBe(true)
@@ -242,13 +243,13 @@ describe('S7: AUTH・権限剥奪・予算競合（Vitest Integration）', () =>
     expect(acc2.reserved_cents).toBe(100)
 
     // 部分精算（20予約→7実費で13セント戻る）
-    const targetRun = out.find((r) => r.ok).reservation.run_id
+    const targetRun = out.find((r) => r.ok && r.reservation.run_id !== releasedRunId).reservation.run_id
     await runWithTx(pools.app, (tx) => transitionCostInTx(tx, { runId: targetRun, targetCostState: 'settled', chargedCents: 7 }))
     const acc3 = (await pools.admin.query(`select spent_cents, reserved_cents, uncertain_cents from c2_poc.budget_accounts where label=$1`, [label])).rows[0]
     expect(acc3.spent_cents).toBe(7)
-    expect(acc3.spent_cents + acc3.reserved_cents + acc3.uncertain_cents).toBe(93) // 100 - 解放13
+    expect(acc3.spent_cents + acc3.reserved_cents + acc3.uncertain_cents).toBe(87) // 100から解放差13を引いた87
     await pool2.end()
-    recordMetric('s7-budget-concurrency', { parallelRequests: 12, successfulReservations: okCount, limitStayed: 100, totalCommittedAfterPartialSettle: 93 })
+    recordMetric('s7-budget-concurrency', { parallelRequests: 12, successfulReservations: okCount, limitStayed: 100, totalCommittedAfterPartialSettle: 87 })
   })
 
   it('予算/Registry正本DB障害時はConfirmもWorkerもFail-Closedで新規送信0、HTTP中にidle in transactionがないこと', async () => {

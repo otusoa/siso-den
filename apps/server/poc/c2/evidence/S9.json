@@ -1,0 +1,688 @@
+{
+  "stage": "S9",
+  "recordedAt": "2026-12-28T09:57:26.151Z",
+  "verdict": "proposal-ready",
+  "git": {
+    "branch": "feat/ocr-ui",
+    "currentHead": "7f2e1414939016f9260c52fa247049ec5171d8cc",
+    "initialTaskBaselineHead": "def9a4796d13c6433c5cc3964fce810b65c3895b",
+    "noteOnCommit7f2e141": "ユーザーの依頼でコミットメッセージ案を作成し、ユーザー自身が 7f2e141 としてコミット・push 済み（remote refs/heads/feat/ocr-ui も同SHA）。以降の追加差分のコミットは当方では行っていない。",
+    "porcelainChangesAllInsidePocDir": true,
+    "porcelainCount": 14
+  },
+  "productManifestAndLockHashesUnchanged": true,
+  "stages": {
+    "S0": {
+      "verdict": "pass",
+      "timestamp": "2026-12-28T08:18:12.109Z",
+      "gitHead": "def9a4796d13c6433c5cc3964fce810b65c3895b",
+      "totalTests": 6,
+      "passedTests": 6,
+      "failedTests": 0,
+      "vitestWallTimeMs": null,
+      "stubDelta": null,
+      "metrics": []
+    },
+    "S1": {
+      "verdict": "pass",
+      "timestamp": "2026-12-28T08:19:50.651Z",
+      "gitHead": "def9a4796d13c6433c5cc3964fce810b65c3895b",
+      "totalTests": 9,
+      "passedTests": 9,
+      "failedTests": 0,
+      "vitestWallTimeMs": null,
+      "stubDelta": null,
+      "metrics": []
+    },
+    "S2": {
+      "verdict": "pass",
+      "timestamp": "2026-12-28T08:23:57.430Z",
+      "gitHead": "def9a4796d13c6433c5cc3964fce810b65c3895b",
+      "totalTests": 9,
+      "passedTests": 9,
+      "failedTests": 0,
+      "vitestWallTimeMs": null,
+      "stubDelta": null,
+      "metrics": []
+    },
+    "S3": {
+      "verdict": "pass",
+      "timestamp": "2026-12-28T08:26:38.546Z",
+      "gitHead": "def9a4796d13c6433c5cc3964fce810b65c3895b",
+      "totalTests": 7,
+      "passedTests": 7,
+      "failedTests": 0,
+      "vitestWallTimeMs": null,
+      "stubDelta": null,
+      "metrics": []
+    },
+    "S4": {
+      "verdict": "pass",
+      "timestamp": "2026-12-28T09:49:37.524Z",
+      "gitHead": "def9a4796d13c6433c5cc3964fce810b65c3895b",
+      "totalTests": 9,
+      "passedTests": 9,
+      "failedTests": 0,
+      "vitestWallTimeMs": null,
+      "stubDelta": null,
+      "metrics": []
+    },
+    "S5": {
+      "verdict": "pass",
+      "timestamp": "2026-12-28T09:50:46.649Z",
+      "gitHead": "def9a4796d13c6433c5cc3964fce810b65c3895b",
+      "totalTests": 11,
+      "passedTests": 11,
+      "failedTests": 0,
+      "vitestWallTimeMs": 54775,
+      "stubDelta": 9,
+      "metrics": [
+        {
+          "key": "s5-allow-pinned",
+          "value": {
+            "fixtureId": "run:beade5c3-21d1-4586-a4e3-c2b970aa27ce",
+            "bodySha256": "7d348cf6efcb2aaf8729f817b32b0fc30a75263d99d24ff16d10a1908b3310e8",
+            "pinnedIp": "192.168.32.4",
+            "lookupCalls": 1,
+            "receivedDelta": 1
+          }
+        },
+        {
+          "key": "s5-request-mismatch-rejections",
+          "value": {
+            "count": 15,
+            "allStubDeltaZero": true
+          }
+        },
+        {
+          "key": "s5-pdp-deny-exceptions",
+          "value": {
+            "cases": 4,
+            "stubReceived": 0,
+            "reservationReleased": true
+          }
+        },
+        {
+          "key": "s5-redirects-not-followed",
+          "value": {
+            "cases": [
+              {
+                "status": 301,
+                "policyRejection": "redirect_rejected"
+              },
+              {
+                "status": 302,
+                "policyRejection": "redirect_rejected"
+              },
+              {
+                "status": 307,
+                "policyRejection": "redirect_rejected"
+              },
+              {
+                "status": 308,
+                "policyRejection": "redirect_rejected"
+              }
+            ],
+            "redirectTargetReceived": 0
+          }
+        },
+        {
+          "key": "s5-ssrf-vectors-rejected",
+          "value": {
+            "ipVectors": 16,
+            "mixedRecordsRejected": true,
+            "numericNormalized": true
+          }
+        },
+        {
+          "key": "s5-dns-injection-denials",
+          "value": {
+            "vectors": 3,
+            "stubReceived": 0
+          }
+        },
+        {
+          "key": "s5-dns-rebinding-pinned",
+          "value": {
+            "pureResolverCalls": 1,
+            "liveResolverCalls": 1,
+            "liveConnectedToStub": true
+          }
+        },
+        {
+          "key": "s5-timeout-and-reset-unknown",
+          "value": {
+            "timeoutConservativeUncertainCents": 5,
+            "resetState": "unknown"
+          }
+        },
+        {
+          "key": "s5-abort-states",
+          "value": {
+            "beforeSocketStubDelta": 0,
+            "duringCommState": "unknown",
+            "duringCostState": "uncertain"
+          }
+        },
+        {
+          "key": "s5-pre-record-commit-failure",
+          "value": {
+            "stubDelta": 0,
+            "attemptsPersisted": 0,
+            "reservationReleased": true
+          }
+        },
+        {
+          "key": "s5-static-dependency-boundary",
+          "value": {
+            "scannedSourceFiles": 64,
+            "unguardedViolations": 0,
+            "syntheticBypassSamplesDetected": 5
+          }
+        }
+      ]
+    },
+    "S6": {
+      "verdict": "pass",
+      "timestamp": "2026-12-28T09:53:14.712Z",
+      "gitHead": "def9a4796d13c6433c5cc3964fce810b65c3895b",
+      "totalTests": 11,
+      "passedTests": 11,
+      "failedTests": 0,
+      "vitestWallTimeMs": 91829,
+      "stubDelta": 8,
+      "metrics": [
+        {
+          "key": "s6-normal-settle",
+          "value": {
+            "settledCostCents": 1,
+            "reservedCents": 5,
+            "partialReleaseCents": 4
+          }
+        },
+        {
+          "key": "s6-state-matrix-and-external-kill",
+          "value": {
+            "matrix": [
+              {
+                "comm": "denied",
+                "cost": "released"
+              },
+              {
+                "comm": "failed_before_dispatch",
+                "cost": "released"
+              },
+              {
+                "comm": "dispatch_started",
+                "cost": "reserved"
+              },
+              {
+                "commState": "response_received",
+                "costState": "settled"
+              },
+              {
+                "comm": "unknown",
+                "cost": "uncertain"
+              }
+            ],
+            "externalKillSignal": "SIGKILL",
+            "physicalColumnsUnchanged": true
+          }
+        },
+        {
+          "key": "s6-crash-after-pre-record",
+          "value": {
+            "signal": "SIGKILL",
+            "recovered": "failed_before_dispatch",
+            "stubDelta": 0,
+            "fullRelease": true
+          }
+        },
+        {
+          "key": "s6-crash-after-dispatch-commit",
+          "value": {
+            "stubDelta": 0,
+            "costUncertainCents": 5,
+            "uncertainLedgerRows": 1
+          }
+        },
+        {
+          "key": "s6-crash-during-http-no-resend",
+          "value": {
+            "externalSignal": "SIGKILL",
+            "totalHttpReceivedForRun": 1,
+            "attemptRows": 1,
+            "finalCommState": "unknown"
+          }
+        },
+        {
+          "key": "s6-response-received-with-uncertain-cost",
+          "value": {
+            "lastEvent": {
+              "comm_state": "response_received",
+              "cost_state": "uncertain"
+            },
+            "totalHttpReceived": 1
+          }
+        },
+        {
+          "key": "s6-concurrent-workers",
+          "value": {
+            "stubReceived": 1,
+            "artifactsConfirmed": 0,
+            "settleLedgerRows": 1,
+            "note": "未実効中のdispatch_startedを他Workerが照合対象とみなす競合は安全側unknownに倒れるためHTTP<=1を維持。製品ではjob lease/fencingで二重起動自体を抑止する"
+          }
+        },
+        {
+          "key": "s6-graphile-retry-single-http",
+          "value": {
+            "graphileTaskInvocations": 2,
+            "stubHttpDelta": 1,
+            "artifactsAfterRetries": 0
+          }
+        },
+        {
+          "key": "s6-idempotent-late-adjustments",
+          "value": {
+            "uncertainTo2Spent": 2,
+            "finalAdjustedSpent": 6,
+            "ledgerKinds": [
+              "reserve",
+              "settle",
+              "adjust",
+              "adjust"
+            ]
+          }
+        },
+        {
+          "key": "s6-qa08-ledger-defects-reproduced",
+          "value": {
+            "limitBefore": 50,
+            "limitAfterOverwrite": 500,
+            "doubleSettleUsedAfterFirst": 20,
+            "doubleSettleUsedAfterSecond": 40,
+            "catchExceptionReleasedWithZeroUsed": 0,
+            "safeRepeatedSettleSpent": 20
+          }
+        },
+        {
+          "key": "s6-logs-independent-of-provenance",
+          "value": {
+            "loggerThrewDuringRun": true,
+            "dbChain": {
+              "status": "succeeded",
+              "att_outcome": "response_received",
+              "ev_count": 3
+            }
+          }
+        }
+      ]
+    },
+    "S7": {
+      "verdict": "pass",
+      "timestamp": "2026-12-28T09:54:19.613Z",
+      "gitHead": "def9a4796d13c6433c5cc3964fce810b65c3895b",
+      "totalTests": 7,
+      "passedTests": 7,
+      "failedTests": 0,
+      "vitestWallTimeMs": 48907,
+      "stubDelta": 1,
+      "metrics": [
+        {
+          "key": "s7-real-better-auth-session",
+          "value": {
+            "roleReflectedImmediately": true,
+            "stoppedReflected": true,
+            "newSignInWhenStoppedBlocked": true
+          }
+        },
+        {
+          "key": "s7-role-visibility-matrix",
+          "value": {
+            "matrix": [
+              {
+                "role": "owner",
+                "visibility": "member",
+                "mayRead": true,
+                "canRequestExternal": true
+              },
+              {
+                "role": "owner",
+                "visibility": "researcher",
+                "mayRead": true,
+                "canRequestExternal": true
+              },
+              {
+                "role": "owner",
+                "visibility": "owner",
+                "mayRead": true,
+                "canRequestExternal": true
+              },
+              {
+                "role": "researcher",
+                "visibility": "member",
+                "mayRead": true,
+                "canRequestExternal": true
+              },
+              {
+                "role": "researcher",
+                "visibility": "researcher",
+                "mayRead": true,
+                "canRequestExternal": true
+              },
+              {
+                "role": "researcher",
+                "visibility": "owner",
+                "mayRead": false,
+                "canRequestExternal": false
+              },
+              {
+                "role": "member",
+                "visibility": "member",
+                "mayRead": true,
+                "canRequestExternal": false
+              },
+              {
+                "role": "member",
+                "visibility": "researcher",
+                "mayRead": false,
+                "canRequestExternal": false
+              },
+              {
+                "role": "member",
+                "visibility": "owner",
+                "mayRead": false,
+                "canRequestExternal": false
+              }
+            ],
+            "allowedCount": 5
+          }
+        },
+        {
+          "key": "s7-preview-owner-binding-and-management-acl",
+          "value": {
+            "hijackStatus": 403,
+            "actionsChecked": 5
+          }
+        },
+        {
+          "key": "s7-preview-to-confirm-revocations",
+          "value": {
+            "results": [
+              {
+                "variant": "role_demote",
+                "status": 403,
+                "code": "AUTHZ_REVOKED"
+              },
+              {
+                "variant": "stopped",
+                "status": 403,
+                "code": "AUTHZ_REVOKED"
+              },
+              {
+                "variant": "visibility_up",
+                "status": 403,
+                "code": "AUTHZ_REVOKED"
+              },
+              {
+                "variant": "rights_prohibit",
+                "status": 409,
+                "code": "RIGHTS_REVISION_CHANGED"
+              },
+              {
+                "variant": "preview_expired",
+                "status": 404,
+                "code": "PREVIEW_NOT_FOUND"
+              }
+            ]
+          }
+        },
+        {
+          "key": "s7-confirm-to-dispatch-revocations",
+          "value": {
+            "results": [
+              {
+                "variant": "role_demote",
+                "workerCode": "permission_denied",
+                "httpDelta": 0,
+                "reservationReleased": true
+              },
+              {
+                "variant": "stopped",
+                "workerCode": "permission_denied",
+                "httpDelta": 0,
+                "reservationReleased": true
+              },
+              {
+                "variant": "visibility_up",
+                "workerCode": "permission_denied",
+                "httpDelta": 0,
+                "reservationReleased": true
+              },
+              {
+                "variant": "rights_new_prohibit",
+                "workerCode": "preconditions_changed",
+                "httpDelta": 0,
+                "reservationReleased": true
+              },
+              {
+                "variant": "cancelled_run",
+                "workerCode": "RUN_ALREADY_cancelled",
+                "httpDelta": 0,
+                "reservationReleased": true
+              },
+              {
+                "variant": "consent_expired_before_dispatch",
+                "httpDelta": 0,
+                "code": "PRE_DISPATCH_RECHECK_DENIED"
+              }
+            ],
+            "expiredConsentAfterDelayHttp": 0
+          }
+        },
+        {
+          "key": "s7-budget-concurrency",
+          "value": {
+            "parallelRequests": 12,
+            "successfulReservations": 5,
+            "limitStayed": 100,
+            "totalCommittedAfterPartialSettle": 87
+          }
+        },
+        {
+          "key": "s7-db-outage-and-no-tx-during-http",
+          "value": {
+            "confirmOutageRollbackError": "42501",
+            "dispatchOutageHttpDelta": 0,
+            "idleInTransactionDuringHttp": 0,
+            "timeoutOutcome": "unknown",
+            "sessionStates": [
+              {
+                "state": "idle",
+                "c": 6
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "S8": {
+      "verdict": "pass",
+      "timestamp": "2026-12-28T09:46:47.383Z",
+      "gitHead": "def9a4796d13c6433c5cc3964fce810b65c3895b",
+      "totalTests": 6,
+      "passedTests": 6,
+      "failedTests": 0,
+      "vitestWallTimeMs": 137003,
+      "stubDelta": 2,
+      "metrics": [
+        {
+          "key": "s8-full-chain-happy-path",
+          "value": {
+            "graphileJobConfirmed": true,
+            "stubDelta": 1,
+            "bodyShaMatchesPreview": true,
+            "spentCents": 1,
+            "artifactCount": 1
+          }
+        },
+        {
+          "key": "s8-model-mismatch-no-fallback",
+          "value": {
+            "stubReceived": 1,
+            "artifactConfirmed": false,
+            "costRecordedCents": 1
+          }
+        },
+        {
+          "key": "s8-ten-mutations-e2e",
+          "value": {
+            "confirmRejectedCount": 10,
+            "postConfirmOcrChangeHttpDelta": 0
+          }
+        },
+        {
+          "key": "s8-scenario-group-core",
+          "value": {
+            "doubleConfirmStatus": 409,
+            "budgetShortStatus": 503,
+            "parallelBudgetConfirmWins": 2,
+            "guardMismatchHttp": false
+          }
+        },
+        {
+          "key": "s8-recovery-adjustment-and-namespace",
+          "value": {
+            "realPermittedSourceFixture": "not-run（外部AI送信許諾根拠なし）",
+            "crossNamespaceMixedRejected": true,
+            "postAdjustmentSpent": 2
+          }
+        },
+        {
+          "key": "s8-existing-offline-regression",
+          "value": {
+            "command": "node --test providers.test.ts qa09.test.ts qa10-prompt.test.ts qa10-metrics.test.ts (no real keys, no DB)",
+            "exitCode": 0,
+            "wallMs": 34619,
+            "summaryLines": [
+              "ℹ tests 32",
+              "ℹ pass 32",
+              "ℹ fail 0",
+              "ℹ duration_ms 34577.744991"
+            ]
+          }
+        },
+        {
+          "key": "s8-qa-fixed-dataset-immutable",
+          "value": {
+            "labelsSha256": "2079a9a6f44e2af99ee1b7fc7915390964efb0c8dace12024341d4bbab641bb7",
+            "c1MockOnlyExternalFetch": 0
+          }
+        }
+      ]
+    }
+  },
+  "vitestC2PoC10": {
+    "verdict": "pass",
+    "compatibility": {
+      "vitest": "5.1.2",
+      "vite": "8.4.5",
+      "node": "v24.24.0",
+      "vitestPeerVite": "^6.4.0 || ^7.0.0 || ^8.0.0",
+      "vitestEnginesNode": "^22.12.0 || ^24.0.0 || >=26.0.0",
+      "officialDocsUrl": "https://vitest.dev/guide/ (v5.1.2: Vite >=6.4.0, Node >=22.12.0)",
+      "installedViteRepoVersion": "8.4.5",
+      "typescriptVersionInRepo": "5.9.x (独立したtsc検査工程として維持)",
+      "compatible": true
+    },
+    "containerTimingsMs": {
+      "nodeTest3Runs": [
+        2070,
+        2585,
+        2582
+      ],
+      "nodeTestMean": 2412,
+      "vitestMigrated3Runs": [
+        5927,
+        5735,
+        5535
+      ],
+      "vitestMigratedMean": 5732,
+      "parallelProbeWall": 4143,
+      "serialProbeWall": 6970,
+      "unitWall": 27649,
+      "integrationWall": 42146
+    },
+    "hostTimingsMs": {
+      "nodeTest3Runs": [
+        968,
+        1003,
+        863
+      ],
+      "nodeTestMean": 945,
+      "vitestMigrated3Runs": [
+        3112,
+        3135,
+        3019
+      ],
+      "vitestMigratedMean": 3089
+    },
+    "containerChecks": {
+      "unitPass": true,
+      "integrationPassAndCleanedUp": true,
+      "failureStillRunsAfterAllCleanup": true,
+      "failureDiffDiagnosticPresent": true,
+      "parallelFasterThanSerial": true,
+      "migratedVitestPass": true
+    }
+  },
+  "independentTypecheck": {
+    "command": "pnpm --filter @siso-den/server typecheck",
+    "status": "pass",
+    "exitCode": 0,
+    "wallMs": 28229
+  },
+  "notRunItems": [
+    {
+      "item": "外部AI Providerへの送信・実APIキー使用・実史料の外部送信",
+      "reason": "仕様・実行指示で全面禁止。PoCを通じて外部Provider通信0件"
+    },
+    {
+      "item": "外部AI送信まで明示許諾された実史料fixture",
+      "reason": "許諾根拠がリポジトリで確認できず推定禁止のため。合成namespace分離のみ検証"
+    },
+    {
+      "item": "QA-07 product.test.ts（PlaywrightブラウザE2E・Nitro統合）",
+      "reason": "既存QA DB（siso_qa07_product等）への書き込みが指示で禁止のため。C1 mock-onlyは専用DBのTask単位検証で確認"
+    },
+    {
+      "item": "実Nitro/EdgeサーバーのHTTP APIルート経由でのPreview/Confirm E2E",
+      "reason": "PoCはサービス関数層＋実Graphile Worker＋実Guarded Fetch＋ローカルstubで接続。APIパスは設計案"
+    },
+    {
+      "item": "本番相当の外部公開HTTPS接続先に対するTLSピン留め実通信",
+      "reason": "実Provider・外部通信禁止のため。lookupピン固定は内部stub HTTPの実socketで、TLSオプション(servername/rejectUnauthorized)はコード上の構成確認"
+    },
+    {
+      "item": "製品migration・permissions.sql適用・製品CIワークフローへのAST検査組込み",
+      "reason": "禁止事項・PoC範囲外のため設計案としてのみ提示"
+    }
+  ],
+  "environmentDisposition": {
+    "decision": "保持（隔離状態のまま。合成データのみで許諾実史料の本文・画像は入っていない）",
+    "detail": "compose project siso-c2-poc のdb/stub/worker、network siso-c2-poc_internal（internal: true）、volume siso-c2-poc_pgdata を残す。外部egressはコンテナidle中も遮断され、DB/stubのホスト公開ポートはない。破棄は利用者判断で `docker compose -f apps/server/poc/c2/compose.yaml down -v`（必要なら .data/c2-poc-vitest-* も削除）"
+  },
+  "nextUserDecisions": [
+    "PoC物理案の採否と最小テーブル数（不変JSONB列中心か、参照用の主要列を別カラムにするか）",
+    "consume_preview / transition_budget_reservation の SECURITY DEFINER 関数化の範囲とDBロール分離（siso_app共有のままかWorker専用ロールを分けるか）",
+    "権利Evidenceの保持期間・Review期限の既定値・Provider Profileの再確認期限とApproval（構成承認）との責務分担（C3との境界）",
+    "価格マスター版の保存形態（専用表かProfile Revisionに内包するか）",
+    "AUTH-EのBetter Auth Access Control pluginを正式導入するか（現行はusername＋role/stopped＋独自ガード。C2では現行再利用を検証済み）",
+    "runs.kind/artifacts.kind/共有artifactKindSchema に ocr_evaluate / ocr_evaluation / ocr_evaluation_review を正式追加することの承認（既存未決定事項）",
+    "並行Workerのジョブlease/fencing・回収猶予秒数の仕様（S6の5並行で安全側unknown化による成果非確定が発生した点の対策）",
+    "Guarded Fetchの本番HTTPS通信でのlookup pinning実検証手順とCI/本番egressネットワーク遮断の要否（Docker internal networkを使わない環境での防御）",
+    "Vitestの製品導入バージョン（検証は5.1.2）・ワークスペース上の配置パッケージ・pnpm test等のscripts変更（C2-PoC-10案の承認）",
+    "PoC用Dockerコンテナ・DB・volume・.data内のVitest一時環境の破棄タイミング"
+  ]
+}

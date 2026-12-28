@@ -31,6 +31,7 @@ async function makeFixture(tag, opts = {}) {
   const priceScope = `price-scope-${base.tag}`
   await admin.query(`insert into c2_poc.price_master_current (scope, version) values ($1,'price-v1')`, [priceScope])
   const mkPreview = async (over = {}) => createPreview(app, base.actorId, {
+    sourceId: base.sourceId,
     inputVersion: 1,
     ocrRunId: base.ocrRunId,
     profileKey,
@@ -65,7 +66,7 @@ cases.push({ name: 'Preview生成：サーバー側固定入力・15分TTL・表
   // クライアントからの本文・Base64・digest上書きはstrict拒否
   for (const badExtra of [{ text: 'client forged' }, { imageBase64: 'AAAA' }, { payloadDigest: '0'.repeat(64) }]) {
     const r = await createPreview(app, fx.base.actorId, {
-      inputVersion: 1, ocrRunId: fx.base.ocrRunId, profileKey: fx.profileKey, purpose: 'ocr_evaluate', priceScope: fx.priceScope, budgetAccountLabel: fx.accountLabel, budgetLimitCents: 1000, maxRequestCents: 100, targets: [{ lineId: 'line-1', page: 1 }], ...badExtra,
+      sourceId: fx.base.sourceId, inputVersion: 1, ocrRunId: fx.base.ocrRunId, profileKey: fx.profileKey, purpose: 'ocr_evaluate', priceScope: fx.priceScope, budgetAccountLabel: fx.accountLabel, budgetLimitCents: 1000, maxRequestCents: 100, targets: [{ lineId: 'line-1', page: 1 }], ...badExtra,
     })
     assert.equal(r.status, 400)
     assert.equal(r.code, 'INVALID_REQUEST')

@@ -1,8 +1,8 @@
 {
   "stage": "S6",
-  "recordedAt": "2026-12-28T09:27:55.194Z",
+  "recordedAt": "2026-12-28T09:53:14.712Z",
   "stageId": "S6",
-  "timestamp": "2026-12-28T09:27:55.194Z",
+  "timestamp": "2026-12-28T09:53:14.712Z",
   "gitHead": "def9a4796d13c6433c5cc3964fce810b65c3895b",
   "pocLabel": "PoC-E",
   "runner": "vitest@5.1.2（isolated .dataからread-onlyマウント・internal Docker network内で実行）",
@@ -11,7 +11,7 @@
   ],
   "includeGlob": "tests-vitest/s6/**/*.test.mjs",
   "fileParallelism": false,
-  "wallTimeMs": 91600,
+  "wallTimeMs": 91829,
   "fixtureIds": [],
   "expected": {
     "testsPassAll": true,
@@ -26,13 +26,13 @@
     "vitestExitCode": 0,
     "stubCounts": {
       "before": {
-        "all": 37,
-        "p8080": 37,
+        "all": 63,
+        "p8080": 63,
         "p8081": 0
       },
       "after": {
-        "all": 45,
-        "p8080": 45,
+        "all": 71,
+        "p8080": 71,
         "p8081": 0
       },
       "deltaAll": 8,
@@ -48,67 +48,67 @@
     {
       "name": "S6: Attempt・Transfer Record・精算（Vitest Integration） 正常応答・部分精算・Usage・providerRequestIdあり/なし・Artifact/Provenance・公開DTO非漏洩・原典/OCR不変",
       "status": "passed",
-      "durationMs": 1360.1510100000014,
+      "durationMs": 522.206551999996,
       "failureMessages": []
     },
     {
       "name": "S6: Attempt・Transfer Record・精算（Vitest Integration） 通信5状態×費用状態の分離とマトリクス対応、siso.attemptsの物理列・既存値を変更しない",
       "status": "passed",
-      "durationMs": 3393.97077,
+      "durationMs": 1159.319116999999,
       "failureMessages": []
     },
     {
       "name": "S6: Attempt・Transfer Record・精算（Vitest Integration） crash at send_pending commit後・dispatch commit前：実SIGKILL後の再起動で未送信確定・全額返却・0再送・冪等",
       "status": "passed",
-      "durationMs": 3277.2137260000018,
+      "durationMs": 1580.673305999997,
       "failureMessages": []
     },
     {
       "name": "S6: Attempt・Transfer Record・精算（Vitest Integration） crash at dispatch_started commit後・socket前：実SIGKILLで予約は解放されず、再起動でunknown＋保守uncertain・HTTP 0",
       "status": "passed",
-      "durationMs": 3356.1065850000014,
+      "durationMs": 1640.6296789999979,
       "failureMessages": []
     },
     {
       "name": "S6: Attempt・Transfer Record・精算（Vitest Integration） HTTP到達後に応答保留中で外部SIGKILL→新プロセス再起動でもHTTP再送0・Attempt重複なし・unknown保持",
       "status": "passed",
-      "durationMs": 2588.5797569999995,
+      "durationMs": 1907.4647230000046,
       "failureMessages": []
     },
     {
       "name": "S6: Attempt・Transfer Record・精算（Vitest Integration） HTTP応答受信・response_received commit後のcrashは、再起動で response_received + cost uncertain を保ち再送0",
       "status": "passed",
-      "durationMs": 2688.5248229999997,
+      "durationMs": 1746.302726000009,
       "failureMessages": []
     },
     {
       "name": "S6: Attempt・Transfer Record・精算（Vitest Integration） 同一Runへの5並行Worker実行でも二重HTTPは起きず、二重精算・二重成果が発生しない",
       "status": "passed",
-      "durationMs": 718.8586820000055,
+      "durationMs": 350.905534000005,
       "failureMessages": []
     },
     {
       "name": "S6: Attempt・Transfer Record・精算（Vitest Integration） Graphile Worker実ランナーの再試行（成果登録Tx失敗を1回注入）でもHTTPは1回だけ・重複Artifactなし",
       "status": "passed",
-      "durationMs": 4090.592711999998,
+      "durationMs": 3726.129463999998,
       "failureMessages": []
     },
     {
       "name": "S6: Attempt・Transfer Record・精算（Vitest Integration） 重複精算・重複解放・後日差額調整（小・大）の冪等性と元台帳行の非上書き",
       "status": "passed",
-      "durationMs": 887.6417220000003,
+      "durationMs": 512.9085159999959,
       "failureMessages": []
     },
     {
       "name": "S6: Attempt・Transfer Record・精算（Vitest Integration） 既存QA-08 budget-ledgerの limit上書き・settle非冪等・例外時0円返却リスクを専用DBで再現し、修正版と比較",
       "status": "passed",
-      "durationMs": 293.3808210000134,
+      "durationMs": 136.80294399999548,
       "failureMessages": []
     },
     {
       "name": "S6: Attempt・Transfer Record・精算（Vitest Integration） Pino相当の診断ログが例外を投げる・ログファイルを消去しても、業務制御と研究来歴が残る",
       "status": "passed",
-      "durationMs": 429.23782599999686,
+      "durationMs": 185.32256699999562,
       "failureMessages": []
     }
   ],
@@ -120,7 +120,7 @@
         "reservedCents": 5,
         "partialReleaseCents": 4
       },
-      "at": "2026-12-28T09:27:30.990Z"
+      "at": "2026-12-28T09:53:01.637Z"
     },
     {
       "key": "s6-state-matrix-and-external-kill",
@@ -150,7 +150,7 @@
         "externalKillSignal": "SIGKILL",
         "physicalColumnsUnchanged": true
       },
-      "at": "2026-12-28T09:27:34.385Z"
+      "at": "2026-12-28T09:53:02.802Z"
     },
     {
       "key": "s6-crash-after-pre-record",
@@ -160,7 +160,7 @@
         "stubDelta": 0,
         "fullRelease": true
       },
-      "at": "2026-12-28T09:27:37.665Z"
+      "at": "2026-12-28T09:53:04.380Z"
     },
     {
       "key": "s6-crash-after-dispatch-commit",
@@ -169,7 +169,7 @@
         "costUncertainCents": 5,
         "uncertainLedgerRows": 1
       },
-      "at": "2026-12-28T09:27:43.261Z"
+      "at": "2026-12-28T09:53:06.021Z"
     },
     {
       "key": "s6-crash-during-http-no-resend",
@@ -179,7 +179,7 @@
         "attemptRows": 1,
         "finalCommState": "unknown"
       },
-      "at": "2026-12-28T09:27:45.854Z"
+      "at": "2026-12-28T09:53:07.928Z"
     },
     {
       "key": "s6-response-received-with-uncertain-cost",
@@ -190,7 +190,7 @@
         },
         "totalHttpReceived": 1
       },
-      "at": "2026-12-28T09:27:48.539Z"
+      "at": "2026-12-28T09:53:09.671Z"
     },
     {
       "key": "s6-concurrent-workers",
@@ -200,7 +200,7 @@
         "settleLedgerRows": 1,
         "note": "未実効中のdispatch_startedを他Workerが照合対象とみなす競合は安全側unknownに倒れるためHTTP<=1を維持。製品ではjob lease/fencingで二重起動自体を抑止する"
       },
-      "at": "2026-12-28T09:27:49.262Z"
+      "at": "2026-12-28T09:53:10.025Z"
     },
     {
       "key": "s6-graphile-retry-single-http",
@@ -209,7 +209,7 @@
         "stubHttpDelta": 1,
         "artifactsAfterRetries": 0
       },
-      "at": "2026-12-28T09:27:53.352Z"
+      "at": "2026-12-28T09:53:13.751Z"
     },
     {
       "key": "s6-idempotent-late-adjustments",
@@ -223,7 +223,7 @@
           "adjust"
         ]
       },
-      "at": "2026-12-28T09:27:54.233Z"
+      "at": "2026-12-28T09:53:14.265Z"
     },
     {
       "key": "s6-qa08-ledger-defects-reproduced",
@@ -235,7 +235,7 @@
         "catchExceptionReleasedWithZeroUsed": 0,
         "safeRepeatedSettleSpent": 20
       },
-      "at": "2026-12-28T09:27:54.526Z"
+      "at": "2026-12-28T09:53:14.403Z"
     },
     {
       "key": "s6-logs-independent-of-provenance",
@@ -247,7 +247,7 @@
           "ev_count": 3
         }
       },
-      "at": "2026-12-28T09:27:54.963Z"
+      "at": "2026-12-28T09:53:14.588Z"
     }
   ],
   "rawVitestTail": "JSON report written to /tmp/vitest-stage-S6.json\n\n",

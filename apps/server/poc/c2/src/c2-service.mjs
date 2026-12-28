@@ -25,6 +25,7 @@ export const previewTargetSchema = z.strictObject({
 }).refine((t) => (t.lineId === undefined) !== (t.rect === undefined))
 
 export const createPreviewRequestSchema = z.strictObject({
+  sourceId: z.number().int().positive(), // RESTパス /api/sources/:id/... に相当するroute由来の史料ID
   inputVersion: z.number().int().positive(),
   ocrRunId: z.uuid(),
   altoArtifactId: z.uuid().optional(),
@@ -191,7 +192,7 @@ export async function createPreview(appPool, actorId, rawRequest) {
   const req = parsed.data
 
   const actorRow = (await appPool.query(`select id, role, stopped from siso.auth_user where id=$1`, [actorId])).rows[0]
-  const srcRow = (await appPool.query(`select id, visibility from siso.sources where id=$1`, [(await appPool.query(`select source_id from siso.runs where id=$1`, [req.ocrRunId])).rows[0]?.source_id || 0])).rows[0]
+  const srcRow = (await appPool.query(`select id, visibility from siso.sources where id=$1`, [req.sourceId])).rows[0]
   const actor = actorRow && { id: actorRow.id, role: actorRow.role, stopped: actorRow.stopped }
   if (!srcRow || !mayRead(actor, srcRow.visibility) || !canRequestOcr(actor, srcRow.visibility)) {
     const decisionId = await writeDecision(appPool, { stage: 'preview', allowed: false, reasons: ['AUTHZ_DENIED'], contextObj: { actorId, ocrRunId: req.ocrRunId } })
