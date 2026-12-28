@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm'
 import { defineHandler } from 'nitro'
 import { apiErrorSchema, runDetailDtoSchema } from '@siso-den/shared'
 import { z } from 'zod'
-import { getAuth, mayRead } from '../../auth/auth'
+import { canEditRevision, getAuth, mayRead } from '../../auth/auth'
 import { getDatabase } from '../../db/connection'
 import { attempts, runs, sources } from '../../db/schema'
 import { toRunDto } from '../../runs/dto'
@@ -28,6 +28,7 @@ export default defineHandler(async (event) => {
     .innerJoin(sources, eq(sources.id, runs.sourceId))
     .where(eq(runs.id, runId.data))
   if (!found || !mayRead(actor, found.visibility)) return error('NOT_FOUND', '対象のRunが見つかりません', 404)
+  if (found.run.kind === 'translate' && !canEditRevision(actor, found.visibility)) return error('NOT_FOUND', '対象のRunが見つかりません', 404)
 
   const rows = await db.select({
     id: attempts.id,
@@ -43,7 +44,7 @@ export default defineHandler(async (event) => {
     attempts: rows.map((row) => ({
       ...row,
       // 評価Runの内部記録（送信前記録・来歴JSON）は公開Run詳細では返さない
-      result: found.run.kind === 'ocr_evaluate' || found.run.kind === C2_RUN_KIND ? null : row.result,
+      result: ['ocr_evaluate', 'translate', C2_RUN_KIND].includes(found.run.kind) ? null : row.result,
       createdAt: row.createdAt.toISOString(),
     })),
   })

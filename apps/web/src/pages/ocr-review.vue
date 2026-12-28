@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TranslationPanel from '../components/TranslationPanel.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { FetchError, ofetch } from 'ofetch'
@@ -1061,6 +1062,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
+        <TranslationPanel v-if="canEditOnSource" :key="selectedSource.id" :source-id="selectedSource.id" />
         <CollapsibleRoot v-model:open="artifactsOpen" as="section" class="card disclosure">
           <h2 class="disclosure-heading">
             <CollapsibleTrigger type="button">{{ artifactsOpen ? 'OCR成果の一覧を閉じる' : 'OCR成果を切り替える・比較する' }}</CollapsibleTrigger>

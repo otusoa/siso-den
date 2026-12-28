@@ -38,6 +38,15 @@ Node.js 24.x と pnpm 12.29.0 を使用します。リポジトリ直下で `pnp
 - **マイグレーション適用時の注意**: 既存DBに `0002` のマイグレーション（`artifacts` の3列追加・`editorial_series`・`artifact_adoptions` 作成）を適用したら、**必ず `apps/server/src/db/permissions.sql` を再適用**してください（`artifacts` の全体UPDATE権限のREVOKEと新規テーブルのGRANTが含まれます）。
 - 製品E2Eスクリプトはリポジトリ直下の `test/` ディレクトリにまとめています（実行方法と前提は `test/README.md` を参照）。
 
+## AI現代語訳（合成史料とローカルモック）
+
+`/ocr-review?id=<史料ID>` の「AI現代語訳」から、正式採用本文または明示指定した校訂草稿の段落を選択できます。翻訳結果は `translation` 成果物として追記され、画面の履歴で原文・訳文・根拠・来歴を確認できます。実行と履歴閲覧には史料の閲覧権限と研究者またはオーナー権限が必要です。
+
+- 合成史料の検証環境でのみ、WebとWorkerの両方に `SISO_TRANSLATION_MOCK_ENABLED=true` を設定します。モックの対応段落は翻訳テストの合成本文に含まれる3段落です。モックはプロセス内で実行し、通信と課金は発生しません。
+- 管理者は対象史料に翻訳目的 `translation` と実行先 `local-translation-mock-v1` を明示した権利ルール版を、根拠付きで登録します。Workerには `translation:mock:budget` の予算行を用意して `SISO_TRANSLATION_MOCK_BUDGET_ID` に指定します。既存台帳で1セントを仮予約し、成功時には実費0で精算します。
+- 既存のマイグレーション・権限を適用したうえで、Worker起動時または管理作業で `apps/server/src/db/register-ocr-job.sql` を再適用します。翻訳JobにはRun IDのみが入り、実行前記録・権限・許諾・予算が確認できた場合にモックを呼びます。
+- 統合テストはローカルの空の専用DB `siso_translation_*_test` への管理者・アプリ接続URLをそれぞれ `SISO_TRANSLATION_TEST_ADMIN_URL`・`SISO_TRANSLATION_TEST_APP_URL` に設定し、`node --experimental-transform-types --test apps/server/src/worker/translation-task.test.mjs` で実行します。
+
 ## Phase C2（外部送信安全基盤：ローカルstub専用・実Provider通信禁止）
 
 C1の `POST /api/sources/:id/evaluation-runs`・`ocr:evaluate` Task・`ocr_evaluate` Run kind・ローカルモックWorkerは変更していません。C2は専用の経路を使います。

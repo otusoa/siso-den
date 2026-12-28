@@ -23,7 +23,7 @@ export default defineHandler(async (event) => {
   if (kindParsed && !kindParsed.success) return readError('INVALID_REQUEST', 'kind が不正です', 400)
 
   const conditions = [eq(artifacts.sourceId, sourceId), reader.canRead,
-    notInArray(artifacts.kind, ['ocr_evaluation', 'ocr_evaluation_review'])]
+    notInArray(artifacts.kind, ['ocr_evaluation', 'ocr_evaluation_review', 'translation'])]
   if (version !== undefined) conditions.push(eq(artifacts.outputVersion, version))
   if (kindParsed?.data) conditions.push(eq(artifacts.kind, kindParsed.data))
 

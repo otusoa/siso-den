@@ -2,12 +2,13 @@ import { and, eq, inArray } from 'drizzle-orm'
 import { defineHandler } from 'nitro'
 import { apiErrorSchema } from '@siso-den/shared'
 import { z } from 'zod'
-import { canCancelRun, getAuth, mayRead } from '../../../auth/auth'
+import { canCancelRun, canEditRevision, getAuth, mayRead } from '../../../auth/auth'
 import { getDatabase } from '../../../db/connection'
 import { runs, sources } from '../../../db/schema'
 import { jsonResponse, toRunDto } from '../../../runs/dto'
 import { C2_RUN_KIND } from '../../../c2/constants'
 import { cancelC2Run } from '../../../c2/worker'
+import { cancelTranslation } from '../../../worker/translation-task'
 
 // OCR Run の取消 POST /api/runs/:id/cancel（詳細設計 §3.4）
 const error = (code: string, message: string, status: number) => Response.json(
@@ -31,12 +32,14 @@ export default defineHandler(async (event) => {
     .innerJoin(sources, eq(sources.id, runs.sourceId))
     .where(eq(runs.id, runId.data))
   if (!found || !mayRead(actor, found.visibility)) return error('NOT_FOUND', '対象のRunが見つかりません', 404)
-  if (!canCancelRun(actor, found.run.createdBy, found.visibility)) {
+  if (!canCancelRun(actor, found.run.createdBy, found.visibility)
+    || (found.run.kind === 'translate' && !canEditRevision(actor, found.visibility))) {
     return error('FORBIDDEN', 'このRunを取消す権限がありません', 403)
   }
 
-  if (found.run.kind === C2_RUN_KIND) {
-    if (await cancelC2Run(db.$client, runId.data)) {
+  if (found.run.kind === C2_RUN_KIND || found.run.kind === 'translate') {
+    const cancel = found.run.kind === 'translate' ? cancelTranslation : cancelC2Run
+    if (await cancel(db.$client, runId.data)) {
       const [current] = await db.select().from(runs).where(eq(runs.id, runId.data))
       if (current) return jsonResponse(toRunDto(current))
     }

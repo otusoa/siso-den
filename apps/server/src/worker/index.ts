@@ -7,6 +7,7 @@ import { createOcrTask } from './ocr-task.ts'
 import { createEvaluationTask } from './evaluation-task.ts'
 import { createLocalEvaluationMock, isLocalEvaluationMockEnabled } from './evaluation-mock.ts'
 import { createC2ReapLeasesTask, createC2TransferTask } from '../c2/worker.ts'
+import { createTranslationTask } from './translation-task.ts'
 
 // 製品 OCR Worker の起動エントリ。
 // 実行方法: node --env-file-if-exists=.env apps/server/src/worker/index.ts
@@ -64,6 +65,7 @@ const runner = await run({
   // C2の期限切れleaseを1分ごとに回収する既存Graphile cron（jobKeyで重複起動を1件に抑制。HTTP送信は行わない）
   crontab: '* * * * * c2:reap-leases ?jobKey=c2-reap-leases',
   taskList: {
+    'translation:run': createTranslationTask(taskPool),
     'ocr:run': createOcrTask({ pool: taskPool, storageRoot, config }),
     // C1の製品Workerでは、評価を外部通信しないローカルモックに固定する。
     'ocr:evaluate': createEvaluationTask({

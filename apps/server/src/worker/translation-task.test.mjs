@@ -1,0 +1,254 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { readFile, mkdtemp, rm } from 'node:fs/promises'
+import { createServer } from 'node:net'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { migrate } from 'drizzle-orm/node-postgres/migrator'
+import { makeWorkerUtils, run } from 'graphile-worker'
+import { Pool } from 'pg'
+import { createAuth } from '../auth/auth.ts'
+import { registerRightsRevision } from '../c2/rights.ts'
+import { adoptEditorialRevision, createEditorialRevision } from '../editorial/service.ts'
+import { seedC2Fixture } from '../../tests-c2/helpers.mjs'
+import { createTranslationTask, enqueueTranslation, processTranslation } from './translation-task.ts'
+
+const adminUrl = process.env.SISO_TRANSLATION_TEST_ADMIN_URL
+const appUrl = process.env.SISO_TRANSLATION_TEST_APP_URL
+const before = '朝まだき、里人は川のほとりに集ひたり。'
+const target = '翁は、雨降らば道を改むべしと言へり。'
+const after = 'そののち、皆おのおのの家へ帰りぬ。'
+const text = [before, target, after].join('\n\n')
+const modern = '老人は、雨が降ったら別の道を通るべきだと言った。'
+
+test('許諾済み合成史料の現代語訳を実API・Graphile・校訂画面で検証する', { skip: !adminUrl || !appUrl, timeout: 240_000 }, async t => {
+  for (const raw of [adminUrl, appUrl]) {
+    const url = new URL(raw)
+    assert.equal(url.hostname, '127.0.0.1')
+    assert.match(url.pathname, /^\/siso_translation_[a-z0-9_]+_test$/)
+  }
+  assert.equal(new URL(adminUrl).pathname, new URL(appUrl).pathname)
+  const admin = new Pool({ connectionString: adminUrl })
+  const app = new Pool({ connectionString: appUrl })
+  const storage = await mkdtemp(join(tmpdir(), 'siso-translation-test-'))
+  let vite
+  let browser
+  let worker
+  t.after(async () => {
+    await browser?.close()
+    await worker?.stop()
+    if (vite?.pid && vite.exitCode === null) {
+      if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(vite.pid), '/T', '/F'], { stdio: 'ignore' })
+      else vite.kill('SIGTERM')
+    }
+    await Promise.all([admin.end(), app.end()])
+    await rm(storage, { force: true, recursive: true })
+  })
+
+  await migrate(drizzle(admin), { migrationsFolder: fileURLToPath(new URL('../db/migrations', import.meta.url)) })
+  for (const file of ['c2-transfer.sql', 'permissions.sql']) {
+    await admin.query(await readFile(new URL(`../db/${file}`, import.meta.url), 'utf8'))
+  }
+  const utils = await makeWorkerUtils({ pgPool: admin })
+  await utils.migrate()
+  await utils.release()
+  await admin.query(await readFile(new URL('../db/register-ocr-job.sql', import.meta.url), 'utf8'))
+  const budgetId = (await admin.query("insert into siso.budgets (label,limit_cents) values ('translation:mock:budget',2) returning id")).rows[0].id
+  process.env.SISO_TRANSLATION_MOCK_ENABLED = 'true'
+  process.env.SISO_TRANSLATION_MOCK_BUDGET_ID = budgetId
+
+  const fx = await seedC2Fixture(admin, storage, { visibility: 'member' })
+  const actor = { id: fx.actorId, role: 'researcher', stopped: false }
+  const owner = { id: fx.ownerId, role: 'owner', stopped: false }
+  const original = (await admin.query('select body from siso.artifacts where id=$1', [fx.rawId])).rows[0].body
+  const appDb = drizzle(app)
+  const saved = await createEditorialRevision(appDb, { actor, baseArtifactId: fx.altoId, baseVersionId: null, text })
+  assert.ok(saved.ok)
+  const adopted = await adoptEditorialRevision(appDb, { actor, artifactId: saved.value.id, expectedSourceVersion: 1 })
+  assert.ok(adopted.ok)
+  const draft = await createEditorialRevision(appDb, { actor, baseArtifactId: fx.altoId, baseVersionId: saved.value.id, text })
+  assert.ok(draft.ok)
+  const request = { artifactId: saved.value.id, mode: 'adopted', paragraph: 1 }
+  const draftRequest = { artifactId: draft.value.id, mode: 'draft', paragraph: 1 }
+  assert.equal((await enqueueTranslation(app, fx.sourceId, actor.id, request)).error, 'TRANSLATION_NOT_PERMITTED')
+  const permit = {
+    sourceId: fx.sourceId,
+    rules: [{ action: 'external-ai-transfer', effect: 'permit', purposes: ['translation'], providerIds: ['local-translation-mock-v1'], evidenceIds: ['fixture'] }],
+    evidence: [{ id: 'fixture', basisType: 'synthetic-fixture', uri: 'https://example.invalid/fixture', verifiedBy: owner.id, verifiedAtMs: Date.now() }],
+  }
+  await registerRightsRevision(app, owner, permit)
+
+  const queue = async input => {
+    const result = await enqueueTranslation(app, fx.sourceId, actor.id, input)
+    assert.ok(result.id, JSON.stringify(result))
+    return result.id
+  }
+  const response = { translation: modern, notes: [], uncertainties: ['試験用の不確実性'], interpretationCautions: [] }
+  const checkedMock = input => {
+    assert.deepEqual([input.before, input.target, input.after], [before, target, after])
+    return response
+  }
+  const denied = () => assert.fail('拒否対象のモックが呼ばれた')
+  const draftRun = await queue(draftRequest)
+  assert.ok((await adoptEditorialRevision(appDb, { actor, artifactId: draft.value.id, expectedSourceVersion: 2 })).ok)
+  // 実プロセスを成果確定Txの途中で終了させ、別接続から同じRunを再配送する。
+  const interrupted = spawnSync(process.execPath, ['--experimental-transform-types', '--input-type=module', '-e', `
+    import { Pool } from 'pg'
+    import { processTranslation } from './src/worker/translation-task.ts'
+    const pool = new Pool({ connectionString: process.env.SISO_TRANSLATION_TEST_APP_URL })
+    await processTranslation(pool, process.argv[1], () => process.exit(42))
+    await pool.end()
+  `, draftRun], {
+    cwd: fileURLToPath(new URL('../..', import.meta.url)),
+    encoding: 'utf8',
+    timeout: 30_000,
+  })
+  assert.equal(interrupted.status, 42, interrupted.stderr)
+  assert.equal((await admin.query('select status from siso.runs where id=$1', [draftRun])).rows[0].status, 'running')
+  const restarted = new Pool({ connectionString: appUrl })
+  try {
+    await Promise.all([processTranslation(restarted, draftRun, checkedMock), processTranslation(app, draftRun, checkedMock)])
+  } finally {
+    await restarted.end()
+  }
+  const draftRows = (await admin.query('select body from siso.artifacts where run_id=$1', [draftRun])).rows
+  assert.equal(draftRows.length, 1)
+  assert.equal(draftRows[0].body.reference.mode, 'draft')
+  assert.equal(draftRows[0].body.reference.version, 1)
+  assert.equal(draftRows[0].body.reference.artifactId, draft.value.id)
+
+  const noBudget = await queue(request)
+  await admin.query('update siso.budgets set limit_cents=0 where id=$1', [budgetId])
+  await processTranslation(app, noBudget, denied)
+  await admin.query('update siso.budgets set limit_cents=2 where id=$1', [budgetId])
+  const noRecord = await queue(request)
+  const recordFailure = {
+    async connect() {
+      const client = await app.connect()
+      return {
+        release: discard => client.release(discard),
+        query(sql, params) {
+          if (sql.includes('insert into siso.attempts')) throw new Error('送信前記録の障害を模擬')
+          return client.query(sql, params)
+        },
+      }
+    },
+  }
+  await assert.rejects(processTranslation(recordFailure, noRecord, denied), /送信前記録/)
+  assert.equal((await admin.query('select id from siso.budget_reservations where run_id=$1', [noRecord])).rowCount, 0)
+  const revoked = await queue(request)
+  await registerRightsRevision(app, owner, { ...permit, rules: [{ ...permit.rules[0], effect: 'prohibit' }] })
+  await processTranslation(app, revoked, denied)
+  await processTranslation(app, noRecord, denied)
+  for (const runId of [noBudget, noRecord, revoked]) {
+    assert.equal((await admin.query('select status from siso.runs where id=$1', [runId])).rows[0].status, 'failed')
+  }
+  await registerRightsRevision(app, owner, permit)
+
+  const port = await new Promise((resolve, reject) => {
+    const server = createServer()
+    server.on('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const port = server.address().port
+      server.close(() => resolve(port))
+    })
+  })
+  const origin = `http://127.0.0.1:${port}`
+  const secret = 'local-translation-test-secret-0123456789abcdef'
+  const auth = createAuth(drizzle(admin), { origin, secret })
+  async function signIn(role) {
+    const email = `translation-${role}@example.invalid`
+    const password = 'Local-Translation-Password-123'
+    const { user } = await auth.api.signUpEmail({ body: { name: role, email, password } })
+    await admin.query('update siso.auth_user set role=$2,email_verified=true where id=$1', [user.id, role])
+    const response = await auth.api.signInEmail({ body: { email, password }, asResponse: true })
+    const pairs = response.headers.getSetCookie().map(line => line.split(';', 1)[0])
+    return { header: pairs.join('; '), cookies: pairs.map(pair => ({
+      name: pair.slice(0, pair.indexOf('=')), value: pair.slice(pair.indexOf('=') + 1), url: origin,
+    })) }
+  }
+  const researcher = await signIn('researcher')
+  const member = await signIn('member')
+  const webRoot = fileURLToPath(new URL('../../../web', import.meta.url))
+  vite = spawn(process.execPath, [join(webRoot, 'node_modules/vite/bin/vite.js'), '--host', '127.0.0.1', '--port', String(port), '--bypass-lock'], {
+    cwd: webRoot,
+    env: { ...process.env, SISO_DATABASE_URL: appUrl, SISO_AUTH_ORIGIN: origin, SISO_AUTH_SECRET: secret, SISO_STORAGE_ROOT: storage },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let log = ''
+  for (const stream of [vite.stdout, vite.stderr]) stream.on('data', chunk => { log = (log + chunk).slice(-5000) })
+  for (let i = 0; ; i++) {
+    if ((await fetch(`${origin}/api/health`).catch(() => null))?.ok) break
+    if (i >= 100 || vite.exitCode !== null) assert.fail(log)
+    await delay(500)
+  }
+  const api = (path, cookie, body) => fetch(`${origin}${path}`, {
+    method: body ? 'POST' : 'GET', headers: { origin, cookie, 'content-type': 'application/json' },
+    body: body && JSON.stringify(body),
+  })
+  const path = `/api/sources/${fx.sourceId}/translations`
+  assert.equal((await api(path, member.header)).status, 403)
+  assert.equal((await api(path, member.header, request)).status, 403)
+  assert.equal((await api(`/api/runs/${draftRun}`, member.header)).status, 404)
+  const cancelled = await api(path, researcher.header, request)
+  assert.equal(cancelled.status, 202)
+  const cancelledRun = (await cancelled.json()).runId
+  assert.equal((await api(`/api/runs/${cancelledRun}/cancel`, researcher.header, {})).status, 200)
+  await processTranslation(app, cancelledRun, denied)
+  assert.equal((await admin.query('select status from siso.runs where id=$1', [cancelledRun])).rows[0].status, 'cancelled')
+  worker = await run({ pgPool: admin, taskList: { 'translation:run': createTranslationTask(app) }, pollInterval: 100, noHandleSignals: true })
+  const first = await api(path, researcher.header, { artifactId: saved.value.id, paragraph: 1 })
+  assert.equal(first.status, 202, await first.clone().text())
+  const { runId } = await first.json()
+  const second = await api(path, researcher.header, request)
+  assert.equal(second.status, 202)
+  const regenerated = (await second.json()).runId
+  let items
+  for (let i = 0; i <= 100; i++) {
+    const history = await (await api(path, researcher.header)).json()
+    items = history.history.filter(item => [runId, regenerated].includes(item.run.id))
+    if (items.length === 2 && items.every(item => item.run.status === 'succeeded')) break
+    if (i === 100) assert.fail(JSON.stringify(items))
+    await delay(200)
+  }
+  assert.notEqual(items[0].artifactId, items[1].artifactId)
+  for (const item of items) {
+    assert.equal(item.result.reference.version, 2)
+    assert.equal(item.result.reference.mode, 'adopted')
+    assert.equal(item.result.reference.artifactId, saved.value.id)
+    assert.equal(item.result.sourceText, target)
+    assert.equal(item.result.translation, modern)
+    assert.equal((await api(`/api/artifacts/${item.artifactId}`, member.header)).status, 404)
+  }
+
+  const { chromium } = createRequire(join(webRoot, 'package.json'))('playwright-core')
+  browser = await chromium.launch({ headless: true }).catch(() => chromium.launch({ channel: 'msedge', headless: true }))
+  const page = await browser.newPage()
+  const pageErrors = []
+  page.on('pageerror', error => pageErrors.push(error.message))
+  await page.context().addCookies(researcher.cookies)
+  await page.goto(`${origin}/ocr-review?id=${fx.sourceId}`)
+  try {
+    await page.getByText('AI現代語訳', { exact: true }).click({ timeout: 60_000 })
+  } catch (error) {
+    console.error({ pageErrors, page: (await page.locator('body').innerText()).slice(0, 1500), log })
+    throw error
+  }
+  const panel = page.locator('.translation-panel')
+  await panel.getByLabel('対象段落').selectOption('1')
+  await panel.getByRole('button', { name: 'モックで現代語訳を実行' }).click()
+  await panel.getByText(/^完了・.*・第3版$/).waitFor()
+  await panel.getByText(/^完了・.*・第3版$/).click()
+  await panel.getByText(modern, { exact: true }).filter({ visible: true }).waitFor()
+  await panel.getByText(target, { exact: true }).filter({ visible: true }).last().waitFor()
+
+  assert.deepEqual((await admin.query('select body from siso.artifacts where id=$1', [fx.rawId])).rows[0].body, original)
+  assert.equal((await admin.query('select body from siso.source_revisions where source_id=$1 and version=2', [fx.sourceId])).rows[0].body, text)
+  assert.deepEqual((await admin.query('select reserved_cents,used_cents,uncertain_cents from siso.budgets where id=$1', [budgetId])).rows[0],
+    { reserved_cents: 0, used_cents: 0, uncertain_cents: 0 })
+})

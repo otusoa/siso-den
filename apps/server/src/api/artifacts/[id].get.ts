@@ -15,7 +15,7 @@ export default defineHandler(async (event) => {
   const [found] = await reader.db.select({ artifact: artifacts }).from(artifacts)
     .innerJoin(sources, eq(sources.id, artifacts.sourceId))
     .where(and(eq(artifacts.id, id.data), reader.canRead,
-      notInArray(artifacts.kind, ['ocr_evaluation', 'ocr_evaluation_review'])))
+      notInArray(artifacts.kind, ['ocr_evaluation', 'ocr_evaluation_review', 'translation'])))
   if (!found) return sourceNotFound()
   const artifact = found.artifact
   const viewerId = reader.actor?.id ?? ''
