@@ -90,6 +90,12 @@ const adoptError = ref('')
 const showAdoptConfirm = ref(false)
 const adoptTargetId = ref('')
 const saving = ref(false)
+// 保存POSTと再取得がすべて終わる（savingがfalseになる）までは「保存済み」と表示しない
+const editorStatusLabel = computed(() => {
+  if (saving.value) return '保存中…'
+  if (dirty.value) return '● 編集中（未保存の変更があります）'
+  return '保存済みの状態です'
+})
 const adopting = ref(false)
 const compareIds = ref<string[]>([])
 const compareItems = ref<ArtifactDto[]>([])
@@ -309,6 +315,8 @@ async function refreshDetail() {
 
 // 系列を切り替えたときに編集欄を初期化する（自動上書きではなく開始時のみ）
 async function resetEditorForSeries() {
+  // 読み込み開始時点では保存先系列を未確定にし、本文取得・反映が完了するまで保存させない（CR-1）
+  editorBaseArtifactId.value = ''
   copyOcrConfirmOpen.value = false
   saveMessage.value = ''
   saveError.value = ''
@@ -323,8 +331,7 @@ async function resetEditorForSeries() {
   compareItems.value = []
   compareIds.value = []
   const base = selectedBase.value
-  if (!base || !detail.value) { editorBaseArtifactId.value = ''; return }
-  editorBaseArtifactId.value = base.id
+  if (!base || !detail.value) return
   leftView.value = base.originalFileId ? 'image' : 'ocr'
   previewPage.value = previewPages.value[0] ?? 1
 
@@ -344,6 +351,8 @@ async function resetEditorForSeries() {
   }
   lastSavedText.value = draftText.value
   lastSavedMarksKey.value = draftMarksKey.value
+  // 本文・組版マーク・保存基準値の反映がすべて完了してから保存先系列IDを確定する
+  editorBaseArtifactId.value = base.id
 }
 
 async function loadInitial() {
@@ -873,7 +882,7 @@ onBeforeUnmount(() => {
           <section class="card" aria-labelledby="edit-heading">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <h2 id="edit-heading">本文を校訂する</h2>
-              <p class="status-text" role="status">{{ dirty ? '● 編集中（未保存の変更があります）' : '保存済みの状態です' }}</p>
+              <p class="status-text" role="status">{{ editorStatusLabel }}</p>
             </div>
 
             <div class="mobile-panes" role="group" aria-label="作業領域">
@@ -992,7 +1001,7 @@ onBeforeUnmount(() => {
                 >
                   <template #actions>
                     <div v-if="canEditOnSource" class="save-actions">
-                      <button class="save-primary" type="button" :disabled="saving" data-testid="save-button" @click="saveRevision">
+                      <button class="save-primary" type="button" :disabled="saving || !dirty || !editorBaseArtifactId" data-testid="save-button" @click="saveRevision">
                         {{ saving ? '保存中…' : '保存する' }}
                       </button>
                       <p v-if="saveMessage" class="save-status" role="status">{{ saveMessage }}</p>

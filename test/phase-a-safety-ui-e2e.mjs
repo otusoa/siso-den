@@ -92,7 +92,10 @@ let pageForDebug
 const results = []
 const pass = (message) => { results.push(message); console.log('✔', message) }
 
+let cleanedUp = false
 async function cleanup() {
+  if (cleanedUp) return
+  cleanedUp = true
   await browser?.close().catch(() => {})
   if (viteProcess?.pid) {
     if (process.platform === 'win32') {
@@ -100,8 +103,28 @@ async function cleanup() {
     } else viteProcess.kill('SIGKILL')
   }
   await adminPool.end().catch(() => {})
+  // この実行で一意に作成した専用DB・専用ロールだけを片付ける（他のDB・ロールには触れない）
+  try {
+    await delay(500)
+    runPsql('postgres', `select pg_terminate_backend(pid) from pg_stat_activity where datname = '${dbName}' and pid <> pg_backend_pid()`)
+    runPsql('postgres', `DROP DATABASE "${dbName}"`)
+    runPsql('postgres', `REVOKE siso_app FROM ${appRole}`)
+    runPsql('postgres', `DROP ROLE ${appRole}`)
+    runPsql('postgres', `DROP ROLE ${roleName}`)
+  } catch (cleanupError) {
+    console.error('警告: 一時DB・ロールの片付けで要確認のエラー:', cleanupError instanceof Error ? cleanupError.message.slice(0, 200) : cleanupError)
+  }
   for (const dir of tempDirs) await rm(dir, { recursive: true, force: true }).catch(() => {})
 }
+// 非同期例外で中断しても自分が作った一時DB・ロールを残さないための保険
+process.on('uncaughtException', (error) => {
+  console.error('予期しない非同期例外:', error)
+  cleanup().finally(() => process.exit(1))
+})
+process.on('unhandledRejection', (error) => {
+  console.error('未処理のPromise拒否:', error)
+  cleanup().finally(() => process.exit(1))
+})
 
 try {
   // 新規DB・ロールのみを作成する（既存DBのDROPや上書きは一切行わない）
@@ -447,7 +470,8 @@ try {
   await page.waitForFunction(() => document.querySelector('.ocr-editor-content .ProseMirror')?.textContent === '再読み込みでも失わせない本文')
   pass('A-2: 確認して承認したときだけ履歴の版で編集欄が置き換わる')
 
-  await saveEditor()
+  // コピー結果が保存済みの内容と同じため dirty=false になり、保存ボタンが無効になることを確認する（追加保存はしない）
+  assert.equal(await page.locator('[data-testid="save-button"]').isDisabled(), true, 'dirty=false では保存ボタンが無効になる')
   await ensureHistoryOpen()
   await page.getByRole('button', { name: '編集欄に写す', exact: true }).first().click()
   await delay(400)
@@ -512,6 +536,127 @@ try {
   await page.waitForFunction(() => document.querySelector('.evaluation-pane + *') || Array.from(document.querySelectorAll('[role="status"]')).some(el => el.textContent?.includes('読み候補を校訂欄に転記しました。')))
   assert.ok((await editorText()).startsWith('辺'), `非モックと確認できる候補は正常に転記できる: ${await editorText()}`)
   pass('A-3: 非モック（promptVersionとmodel双方が非モック）と確認できる評価の候補だけは通常どおり転記できる')
+
+  // ---- Minor仕上げ1: 保存POST・再取得の完了まで「保存中…」のみ表示し、その後にのみ「保存済み」を表示 ----
+  // 転記で dirty なのでいったん保存して clean にしてから、系列Aの通常編集で再取得を遅延させる
+  await saveEditor()
+  await fillEditor('再取得待機中は保存中表示のテスト')
+  const listPattern = `**/api/sources/${sourceId}/artifacts`
+  let releaseListRefresh
+  const listGate = new Promise(r => { releaseListRefresh = r })
+  let listFetchStarted = false
+  await page.route(listPattern, async (route) => {
+    // 最初の1回だけ保留し、以後のリクエストはゲートなしでそのまま通す（unrouteによる二重処理を防ぐ）
+    if (route.request().method() !== 'GET' || listFetchStarted) return route.continue()
+    listFetchStarted = true
+    await listGate
+    await route.continue()
+  })
+  await page.locator('[data-testid="save-button"]').click()
+  for (let i = 0; i < 200 && !listFetchStarted; i++) await delay(50)
+  assert.equal(listFetchStarted, true, '保存後の再取得リクエストが開始されたこと')
+  assert.equal(await page.locator('.status-text').innerText(), '保存中…')
+  assert.equal(await page.locator('[data-testid="save-button"]').innerText(), '保存中…')
+  assert.equal(await page.locator('[data-testid="save-button"]').isDisabled(), true)
+  assert.equal(await page.locator('.status-text').innerText().then(t => t.includes('保存済み')), false)
+  releaseListRefresh()
+  await page.waitForFunction(() => document.querySelector('.status-text')?.textContent === '保存済みの状態です', undefined, { timeout: 15_000 })
+  assert.equal(await page.locator('[data-testid="save-button"]').isDisabled(), true, '保存完了後（dirty=false）に保存ボタンは無効になる')
+  pass('仕上げ: 保存POSTと再取得が完了するまでは「保存中…」だけが表示され、完了後にのみ「保存済み」になる')
+
+  // ---- Minor仕上げ2: dirty === false で保存ボタン無効、本文マークの変更判定は維持される ----
+  assert.equal(await page.locator('[data-testid="save-button"]').isDisabled(), true)
+  const beforeMarkText = await editorText()
+  await page.locator('.ocr-editor-content .ProseMirror').focus()
+  await page.evaluate(() => {
+    const root = document.querySelector('.ProseMirror')
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+    const t = walker.nextNode()
+    const range = document.createRange()
+    range.setStart(t, 0); range.setEnd(t, 2)
+    const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range)
+  })
+  await delay(300)
+  await page.locator('[data-testid="mark-warichu"]').click()
+  assert.equal(await page.locator('.ProseMirror .siso-warichu').count(), 1, '選択範囲に割注マークが付いたこと')
+  assert.equal(await editorText(), beforeMarkText, 'マーク付与では本文テキストは変わらない')
+  assert.equal(await page.locator('[data-testid="save-button"]').isEnabled(), true, '本文が同じでも marks の変更で dirty になり保存ボタンが有効になる')
+  await page.locator('[data-testid="mark-warichu"]').click()
+  await page.waitForFunction(() => document.querySelectorAll('.ProseMirror .siso-warichu').length === 0, undefined, { timeout: 5_000 })
+  await page.waitForFunction(() => document.querySelector('[data-testid="save-button"]')?.hasAttribute('disabled'), undefined, { timeout: 5_000 })
+  assert.equal(await page.locator('[data-testid="save-button"]').isDisabled(), true, 'マークも元に戻ると dirty=false になり保存ボタンが再び無効になる')
+  pass('仕上げ: dirty=false のときは保存ボタンが無効で、本文マークだけの変更判定（dirty）は維持される')
+
+  // ---- CR-1: 遅延レスポンスで読み込み中は保存が拒否され、旧系列の本文が新系列へ保存されない ----
+  // Bに専用の確定済み本文（校訂版）を用意する（Aとは別のheadを持たせ、fetch経路を通るようにする）
+  const currentBHead = (await adminPool.query('select current_artifact_id from siso.editorial_series where source_artifact_id = $1', [seriesB.altoId])).rows[0]?.current_artifact_id ?? null
+  const bRevisionRes = await context.request.post(`${origin}/api/artifacts/${seriesB.altoId}/revisions`, {
+    headers: { origin },
+    data: { text: '系列B専用の確定済み本文_B', baseVersionId: currentBHead, marks: [] },
+  })
+  assert.equal(bRevisionRes.status(), 201, `Bの校訂版をAPIで作成できる: ${bRevisionRes.status()}`)
+
+  // 系列Aの現在のhead校訂版IDと本文をDBから取得する（このIDへのGETだけを遅延させる）
+  const aHeadRow = (await adminPool.query(
+    "select s.current_artifact_id as id, a.body->>'text' as text from siso.editorial_series s join siso.artifacts a on a.id = s.current_artifact_id where s.source_artifact_id = $1",
+    [seriesA.altoId],
+  )).rows[0]
+  assert.ok(aHeadRow?.id && typeof aHeadRow.text === 'string', 'Aのhead校訂版が存在する')
+
+  await page.goto(`${origin}/ocr-review?id=${sourceId}&artifact=${seriesB.altoId}`)
+  await waitEditorReady('系列B専用の確定済み本文_B')
+  assert.ok(!(await editorText()).includes(aHeadRow.text.slice(0, 6)), '切替前はBの本文がエディタに載っている')
+
+  const headPattern = `**/api/artifacts/${aHeadRow.id}`
+  let releaseHeadLoad
+  const headGate = new Promise(r => { releaseHeadLoad = r })
+  let headFetchStarted = false
+  await page.route(headPattern, async (route) => {
+    if (route.request().method() !== 'GET' || headFetchStarted) return route.continue()
+    headFetchStarted = true
+    await headGate
+    await route.continue()
+  })
+  let crossSavePosts = 0
+  const countCrossSave = (req) => {
+    if (req.method() === 'POST' && /\/api\/artifacts\/.+\/revisions$/.test(req.url())) crossSavePosts++
+  }
+  page.on('request', countCrossSave)
+
+  // アプリ内ボタンでB→Aへ切り替える（URLは先にAになるが、Aのhead本文取得はゲートで保留中）
+  if (!(await page.locator('.artifact-list').isVisible().catch(() => false))) {
+    await page.getByRole('button', { name: /OCR成果を切り替える・比較する/ }).click()
+    await page.locator('.artifact-list').waitFor({ state: 'visible' })
+  }
+  await page.getByRole('button', { name: 'この成果で校訂', exact: true }).click()
+  for (let i = 0; i < 200 && !headFetchStarted; i++) await delay(50)
+  assert.equal(headFetchStarted, true, 'Aのhead本文取得リクエストが保留状態で開始されたこと')
+  assert.ok(page.url().endsWith(`artifact=${seriesA.altoId}`), 'URLは既に切替先Aになっている状態を再現している')
+  assert.equal(await editorText(), '系列B専用の確定済み本文_B', '遅延中のエディタにはまだBの本文が残っている（危険な中間状態）')
+
+  // 1) ボタンが無効化されていること
+  assert.equal(await page.locator('[data-testid="save-button"]').isDisabled(), true, '読み込み中は保存ボタンが無効化されている')
+  // 2) 仮に無効化を迂回してクリックしても、saveRevision 内の resolveRevisionSaveBase が拒否してPOSTを出さないこと
+  await page.locator('[data-testid="save-button"]').evaluate((el) => { el.disabled = false })
+  await page.locator('[data-testid="save-button"]').click()
+  await page.locator('.right-pane [role="alert"]').filter({ hasText: '読み込み中' }).waitFor({ state: 'visible', timeout: 5000 })
+  // 迂回のために手で外した DOM の disabled を、Vue の仮想DOM状態（true）と一致させて元へ戻す
+  await page.locator('[data-testid="save-button"]').evaluate((el) => { el.disabled = true })
+  assert.equal(crossSavePosts, 0, '遅延読み込み中に revisions へのPOSTは1件も発生しない')
+  const wrongBaseCountDuring = (await adminPool.query("select count(*)::int as n from siso.artifacts where kind = 'ocr_revised' and body->>'baseArtifactId' = $1 and body->>'text' = $2", [seriesA.altoId, '系列B専用の確定済み本文_B'])).rows[0].n
+  assert.equal(wrongBaseCountDuring, 0)
+
+  // ゲートを開放して本文読み込みを完了させる
+  releaseHeadLoad()
+  await page.waitForFunction((expected) => document.querySelector('.ocr-editor-content .ProseMirror')?.textContent === expected, aHeadRow.text, { timeout: 15_000 })
+  assert.equal(await editorText(), aHeadRow.text, '読み込み完了後はAの保存済み本文に正しく切り替わる（Bの本文が残らない）')
+  await page.waitForFunction(() => document.querySelector('[data-testid="save-button"]')?.hasAttribute('disabled'), undefined, { timeout: 5_000 })
+  assert.equal(await page.locator('[data-testid="save-button"]').isDisabled(), true)
+  page.off('request', countCrossSave)
+  assert.equal(crossSavePosts, 0)
+  const wrongBaseCountAfterLoad = (await adminPool.query("select count(*)::int as n from siso.artifacts where kind = 'ocr_revised' and body->>'baseArtifactId' = $1 and body->>'text' = $2", [seriesA.altoId, '系列B専用の確定済み本文_B'])).rows[0].n
+  assert.equal(wrongBaseCountAfterLoad, 0, '最終的にも旧系列Bの本文がAに保存されていないこと')
+  pass('CR-1: head取得が遅延している間は保存ボタン無効＋関数ガード拒否でPOSTが0件となり、旧系列Bの本文が新系列Aへ保存されない')
 
   console.log(`\nPhase A UI E2E: ${results.length}件すべて通過（隔離DB: ${dbName}）`)
 } catch (error) {

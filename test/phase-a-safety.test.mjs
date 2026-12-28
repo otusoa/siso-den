@@ -42,6 +42,24 @@ test('A-1: エディタの系列とURLの系列が違うときは baseVersionId 
   assert.equal(resolveRevisionSaveBase({ editorBaseArtifactId: 'alto-A', routeBaseArtifactId: undefined }).ok, false)
 })
 
+test('A-1 CR-1: 読み込み遅延の間は editorBaseArtifactId 未確定のため保存が拒否され、本文反映後にだけ確定する', () => {
+  // headの baseVersionId が先に設定されていても、本文を取得中で editorBaseArtifactId が空なら拒否される
+  const statesDuringDelayedLoad = [
+    { editorBaseArtifactId: '', routeBaseArtifactId: 'alto-A' },
+    { editorBaseArtifactId: null, routeBaseArtifactId: 'alto-A' },
+  ]
+  for (const state of statesDuringDelayedLoad) {
+    const result = resolveRevisionSaveBase(state)
+    assert.equal(result.ok, false)
+    assert.equal('reason' in result && result.reason.includes('読み込み'), true)
+  }
+  // 本文・マークの反映完了後に系列Aが確定したら、系列Aの保存先だけを返す
+  assert.deepEqual(
+    resolveRevisionSaveBase({ editorBaseArtifactId: 'alto-A', routeBaseArtifactId: 'alto-A' }),
+    { ok: true, targetBaseArtifactId: 'alto-A' },
+  )
+})
+
 test('A-3: 既知のモック識別子は promptVersion または model のどちらに現れてもモックと判定し、候補転記を禁止する', () => {
   for (const input of [
     { promptVersion: 'qa07-product-mock-v1', model: 'local-evaluation-mock@v1' },
