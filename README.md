@@ -1,5 +1,28 @@
 # 思想往来
 
+siso-den（思想往来）は、史料の原典を保存し、OCR結果を人が確認・校訂して、正式な本文とその来歴を管理するためのアプリケーションです。
+
+- **史料・原典管理**。認証とロールに基づく閲覧制御、PDF・画像の登録、原典プレビュー。
+- **OCR・校訂**。NDLOCR-LiteによるローカルOCR、Raw XML・ALTOの保存、校訂履歴、正式採用と本文の版管理。
+- **AI支援**。OCR評価のローカルモック、C2のローカルstubによる送信手順の検証、採用本文・草稿の段落単位の現代語訳モック。任意の史料の翻訳、翻訳用実Provider接続、用語解説は今後の工程です。
+
+## 構成と参加
+
+Vue 3・Viteの画面とNitro APIを同じWebプロセスから配信します。Better Authでセッションを管理し、PostgreSQL 17に史料・本文版・Run・Attempt・Artifactを保存します。DBスキーマとマイグレーションにはDrizzleを使います。原典ファイルはストレージ領域に保存し、別プロセスのGraphile WorkerがDBのジョブを処理します。
+
+| 場所 | 内容 |
+| --- | --- |
+| `apps/web` | Vue画面・Vite/Nitroの起動設定 |
+| `apps/server/src` | API・認証・DB・Worker |
+| `packages/shared` | 共通DTO・バリデーション |
+| `test`、`apps/server/tests-c2` | 製品の検証スクリプト・C2テスト |
+| `apps/server/poc`、`docs` | PoC実装、設計・検証・運用資料 |
+| `lib` | OCRのPython処理と旧試作品のバッチ |
+
+開発参加時は、開発・DB・Dockerの起動手順とテストの前提を確認してください。[開発・運用ガイド](docs/operations.md) · [テスト手順](test/README.md)
+
+開発順はロードマップ、過去の技術検証はPoC記録を参照してください。[開発ロードマップ](docs/roadmap-development.md) · [第1期基盤PoC](docs/phase-1-poc.md)
+
 Node.js 24.x と pnpm 12.29.0 を使用します。リポジトリ直下で `pnpm install` の後に `pnpm dev` を実行すると、Vue SPAとNitro APIが一緒に起動し、ブラウザで [開発画面](http://127.0.0.1:5173/) が開きます。ログイン画面は `/login`、Nitroの疎通確認は [`/api/health`](http://127.0.0.1:5173/api/health) です。
 
 史料閲覧には、ローカルの PostgreSQL と認証の設定が必要です。リポジトリ直下の `.env` に `SISO_DATABASE_URL`（アプリ用ロール）、`SISO_AUTH_ORIGIN=http://127.0.0.1:5173`、32文字以上の `SISO_AUTH_SECRET` を設定してください。空のDBで起動する場合は、マイグレーションと権限を適用した上で `SISO_INITIAL_OWNER_USERNAME` と15文字以上の `SISO_INITIAL_OWNER_PASSWORD` も設定します。原典ファイルの保存・配信には `SISO_STORAGE_ROOT` を設定します。
@@ -12,17 +35,8 @@ Node.js 24.x と pnpm 12.29.0 を使用します。リポジトリ直下で `pnp
   - `POST /api/sources/:id/runs`: `{ kind: "ocr", inputVersion, originalFileId, pageFrom?, pageTo? }`（researcher/owner かつ当該史料を閲覧可能）。`pageFrom`/`pageTo` はPDFで両方セットで指定し、省略時は全ページ、画像では省略または `1` を指定します。Run作成とJob登録は同一トランザクションで、`siso.register_ocr_job`（SECURITY DEFINER）経由でのみ `add_job` を呼びます。
   - `GET /api/runs/:id`: Runと試行（attempts）の要約を返します。
   - `POST /api/runs/:id/cancel`: Run作成者本人またはowner（かつ閲覧可能）が取消できます。`pending`/`running` のみ `cancelled` になり、既に `cancelled` なら冪等、他の終端状態なら409です。
-  - `GET /api/sources/:id/artifacts?version=&kind=`: 未採用の成果（`ocr_raw` 生出力XML・`ocr_alto` ALTO 4.4）を閲覧権限の範囲で返します。採用API（機能5）は未実装です。
-- 事前準備
-  1. OCR用Python（NDLOCR-Lite 2.0.0・`lxml`・`pypdfium2` を含む環境。既存の検証環境は `.data/ocr-env`）を用意します。既定では `.data/ocr-env` を探し、無ければ `SISO_OCR_PYTHON` の指定が必要です。
-  2. 固定版ALTO 4.4 XSDとXLink XSDを `pnpm xsd:fetch` で取得します（SHA-256が固定値と一致したものだけを `.data/xsd/` に保存します）。
-  3. DBに対してDrizzleマイグレーション（`0000`・`0001`）と `apps/server/src/db/permissions.sql` を適用します。Workerの初回起動（`SISO_WORKER_APPLY_MIGRATIONS` 未指定）が Graphile のスキーマ作成と `apps/server/src/db/register-ocr-job.sql` を適用します。自動適用しない場合は、Graphileスキーマ作成後に `register-ocr-job.sql` を適用してから `SISO_WORKER_APPLY_MIGRATIONS=false` で起動します。
-- 起動: リポジトリ直下で `pnpm worker:ocr`（`.env` を自動読込）を実行します。開発サーバー（`pnpm dev`）とは別プロセスです。
-- Worker/OCRの環境変数
-  - `SISO_WORKER_DATABASE_URL`: Graphile Worker本体の接続URL（未指定時は `SISO_DATABASE_URL`）。Graphileスキーマへの権限が必要です。運用でのWorker専用DBロール分離（AUTH-15/16）は未確定です。
-  - `SISO_WORKER_TASK_DATABASE_URL`: Task内の業務SQL接続URL（未指定時は `SISO_WORKER_DATABASE_URL` → `SISO_DATABASE_URL`）。`siso_app` など最小権限ロールを指定でき、`runs` や `auth_user` の必要権限で動作することを確認済みです。
-  - `SISO_WORKER_CONCURRENCY`（既定1）、`SISO_WORKER_SCHEMA`（既定 `graphile_worker`）。
-  - `SISO_OCR_PYTHON`（OCR用pythonのパス）、`SISO_OCR_DEVICE`（`auto`/`cpu`/`cuda`、既定 `auto`。`cuda` は `lib/ocr_worker.py` を `-P` 付きで実行しCUDAを必須とする）、`SISO_ALTO_XSD`・`SISO_XLINK_XSD`（既定 `.data/xsd/`）、`SISO_OCR_PAGE_TIMEOUT_MS`（ページ当たりのタイムアウト目安・既定180000ms。バッチ処理の制限時間は対象ページ数×この値）。
+  - `GET /api/sources/:id/artifacts?version=&kind=`: OCR成果を閲覧権限の範囲で返します。正式採用は下記「機能5」を参照してください。
+- Python、XSD、DBの準備とWorkerの起動・環境変数は運用ガイドに記載しています。[開発・運用ガイド](docs/operations.md)
 - 取消と停止の扱い: 利用者の取消は `runs.status` を `cancelled` にしたうえで子プロセスツリーへ停止信号を伝え、成果は作りません（LinuxはプロセスグループへSIGTERM→SIGKILL、Windowsは `taskkill /T /F`）。一方、Worker停止（SIGTERM等）による中断では Run を `cancelled` にせず、Graphile Worker の再試行に委譲します。
 
 ## 機能5（OCR成果物の確認・校訂・正式採用）
@@ -38,14 +52,9 @@ Node.js 24.x と pnpm 12.29.0 を使用します。リポジトリ直下で `pnp
 - **マイグレーション適用時の注意**: 既存DBに `0002` のマイグレーション（`artifacts` の3列追加・`editorial_series`・`artifact_adoptions` 作成）を適用したら、**必ず `apps/server/src/db/permissions.sql` を再適用**してください（`artifacts` の全体UPDATE権限のREVOKEと新規テーブルのGRANTが含まれます）。
 - 製品E2Eスクリプトはリポジトリ直下の `test/` ディレクトリにまとめています（実行方法と前提は `test/README.md` を参照）。
 
-## AI現代語訳（合成史料とローカルモック）
+## AI現代語訳
 
-`/ocr-review?id=<史料ID>` の「AI現代語訳」から、正式採用本文または明示指定した校訂草稿の段落を選択できます。翻訳結果は `translation` 成果物として追記され、画面の履歴で原文・訳文・根拠・来歴を確認できます。実行と履歴閲覧には史料の閲覧権限と研究者またはオーナー権限が必要です。
-
-- 合成史料の検証環境でのみ、WebとWorkerの両方に `SISO_TRANSLATION_MOCK_ENABLED=true` を設定します。モックの対応段落は翻訳テストの合成本文に含まれる3段落です。モックはプロセス内で実行し、通信と課金は発生しません。
-- 管理者は対象史料に翻訳目的 `translation` と実行先 `local-translation-mock-v1` を明示した権利ルール版を、根拠付きで登録します。Workerには `translation:mock:budget` の予算行を用意して `SISO_TRANSLATION_MOCK_BUDGET_ID` に指定します。既存台帳で1セントを仮予約し、成功時には実費0で精算します。
-- 既存のマイグレーション・権限を適用したうえで、Worker起動時または管理作業で `apps/server/src/db/register-ocr-job.sql` を再適用します。翻訳JobにはRun IDのみが入り、実行前記録・権限・許諾・予算が確認できた場合にモックを呼びます。
-- 統合テストはローカルの空の専用DB `siso_translation_*_test` への管理者・アプリ接続URLをそれぞれ `SISO_TRANSLATION_TEST_ADMIN_URL`・`SISO_TRANSLATION_TEST_APP_URL` に設定し、`node --experimental-transform-types --test apps/server/src/worker/translation-task.test.mjs` で実行します。
+`/ocr-review?id=<史料ID>` の「AI現代語訳」から、正式採用本文または保存済みの校訂草稿の段落を選び、結果を履歴で確認できます。ローカルモックにも翻訳許諾と予算枠が必要です。[AI現代語訳の実装・API](docs/ai-translation.md)
 
 ## Phase C2（外部送信安全基盤：ローカルstub専用・実Provider通信禁止）
 
@@ -54,12 +63,14 @@ C1の `POST /api/sources/:id/evaluation-runs`・`ocr:evaluate` Task・`ocr_evalu
 - API: `POST /api/sources/:id/evaluation-previews`（Preview発行・15分TTL・strict入力）、`GET /api/evaluation-previews/:id`（本人のみ・`consumedRunId`照合）、`POST /api/evaluation-previews/:id/confirm`（bodyは `previewDigest` と `consentAccepted: true` のみ・任意で `Idempotency-Key` ヘッダー）。管理は `POST /api/rights-revisions`・`POST /api/provider-profiles`（ともにowner限定・新Revision追記）と `GET` 一覧。Run詳細・評価履歴・成果詳細・取消は既存APIをC2 Run kind `ocr_ai_transfer` も読めるようにして再利用しています（`attempt.result` の非公開は維持）。画面は `/ocr-review` の「C2 外部送信のPreview・同意」パネルです。
 - DBスキーマ: 新規8表＋`siso.budgets.uncertain_cents`（残高の正本は `siso.budgets` の `used_cents`・`reserved_cents`・`uncertain_cents`・`limit_cents`）。`evaluation_previews` への直接UPDATE/DELETEはREVOKEされ、`SECURITY DEFINER` の `siso.consume_preview()` のEXECUTEのみに限定されています。データ投入後のロールバックはDROP/DELETEを行わずforward-onlyです。
 - マイグレーション・権限の適用順序: `drizzle-kit migrate` → `src/db/c2-transfer.sql` → `src/db/permissions.sql` → Graphileスキーマ適用 → `register-ocr-job.sql`・`register-c2-job.sql`（C2ジョブ登録関数はWorker起動時にも自動適用されます）。
-- 実行環境: 予算枠はラベル `c2:transfer:budget` の行を管理者が事前作成して `limit_cents` を設定します（任意UUIDで固定する場合は `SISO_C2_TRANSFER_BUDGET_ID` をその行に指定。アプリは `limit_cents` を上書きしません）。Workerの物理接続先は `SISO_C2_LOCAL_STUB_URL`（`http://127.0.0.1:<port>` のみ受理）で、未設定・外部URL・`SISO_C2_REAL_PROVIDER_ENABLED` 設定時はすべてFail-Closedで拒否します。認証ヘッダーは固定ダミー値のみで、実Provider APIキーは読み込みません。
+- 予算行とローカルstubを準備します。実Provider有効化の要求や無効な接続先は拒否します。認証ヘッダーには固定ダミー値を使います。[環境変数と起動手順](docs/operations.md)
 - Lease・並行実行・定期回収: 送信前AttemptのINSERTを行った実行だけがそのAttemptの送信オーナーとなり、他Workerが所有する `send_pending`／`dispatch_started` の有効leaseには触れず共有予約も解放しません（予約を0円解放するのは未送信が確定した場合のみ。`dispatch_started` 以降のlease失効は `unknown`＋`uncertain` 保守確保です）。実効leaseはHTTPタイムアウト＋5秒を下限とします。`inFlight` を検知した `c2:transfer` は lease 残存時間後の確認ジョブを `jobKey=c2-transfer-followup:<runId>` でRunごと1件に集約して登録し、Graphileの既存cron（`crontab` の `c2:reap-leases`、1分ごと・`jobKey=c2-reap-leases`）が期限切れAttemptを定期的に回収します（ともにHTTP再送はしません）。
 - 成果確定と取消: 既存Runの更新はRun行からロックし、C2取消と予約処理は同じトランザクションで確定します。応答受信後は60秒と実効送信リースの長い方を成果確定リースに使い、失効後に未精算の予約が残っていれば `uncertain` へ移します。DBトランザクションは `COMMIT` 試行前の `40P01` または `40001` に限り、初回を含め最大3回実行します。
 - 検証: 新規Unit/IntegrationテストはVitest（`apps/server/vitest.c2.config.mjs`・`vitest.c2-integration.config.mjs`）。製品E2Eは隔離DB・ロールを自動作成・削除する `node --experimental-transform-types test/c2-external-transfer-e2e.mjs`（実Nitro HTTP・Playwrightブラウザ・ローカルstubを使用）です。
 
 ## 第1期再設計の基盤PoC
+
+以下はPoCごとの実行記録です。製品環境の構築には開発・運用ガイドを使用してください。[開発・運用ガイド](docs/operations.md)
 
 Vue・Vite・Nitro の最小構成を Node.js 24.19.0 と pnpm 12.29.0 で検証しています。
 
@@ -208,7 +219,9 @@ node --test --test-timeout=30000 apps/server/poc/ai/versioned.test.ts
 
 Run は開始時に入力版を固定し、成果は入力版ごとの通番で `ai_poc_artifact` に追記します。再生成でも旧成果を更新・削除しません。Provider が結果不明を返した場合は予算を予約したまま保留し、照合（`reconcile`）で判明するまで代替候補にも再送信しません。照合で成功なら再送信せず記録だけで確定し、lost なら失敗扱いで次の承認済み候補へ進みます。DB確定に失敗した場合は送信済みの記録が残り、再開時に再送信も再精算も行いません。
 
-## 自動掲載
+## 旧Nuxt試作品の自動掲載
+
+この節以降はSQLite・Nuxt試作品とファイルベースのPDF取り込みの記録です。日次生成には外部送信が含まれます。製品WorkerのOCR・現代語訳を使う場合は上記の製品手順を参照してください。
 
 .env に OPENAI_API_KEY を設定して再起動する。OPENAI_MODEL で gpt-4.1-mini を変更可能。
 pnpm daily で実データを手動生成できる。通常は同じJST日付の公開済み記事を維持する。
@@ -217,14 +230,14 @@ pnpm daily --force で当日分を再生成し、成功時に原文・訳・用�
 起動時と毎日0時（日本時間）に最大3回試行し、失敗時は前回分を維持する。
 未取り込み・破損した史料は抽選から除外する。全件利用できない場合は外部通信せず終了する。初回失敗時は準備中表示。OCRの誤り、試訳、各史料の利用条件を公開前に確認する。
 
-## 運用
+## 旧Nuxt試作品の運用
 
 pnpm build 後に pnpm start。本番環境変数はホスト側で設定する。
 Railwayでは単一常駐プロセスでスリープを無効にし、永続ボリュームを /data にマウントして DATA_DIR=/data を設定。
 DEMO=1 はデモ専用。実運用では解除し、OPENAI_API_KEY を指定する。
 コメント投稿は500文字まで。接続元IPごとに10秒間隔。リバースプロキシ配下では同じIP扱いになる場合がある。
 
-## テスト
+## 旧Nuxt試作品のテスト
 
 pnpm test でSQLiteと生成処理を検証。pnpm test:dev で開発サーバーを起動してモジュールの読み込みと画面・APIを検証。pnpm build 後に pnpm test:prod で一時DBを使い画面と投稿APIを検証。
 

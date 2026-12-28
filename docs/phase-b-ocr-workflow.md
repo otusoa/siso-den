@@ -26,6 +26,8 @@
 
 ## 4. Phase C（Web上でのOCR・AI評価実行の統合）の事前調査
 
+この節はPhase B時点の調査と後続提案です。現在の製品C1評価Workerはローカルモック固定で、C2はローカルstub専用です。以下の実Provider設定の記述は当時の調査記録として参照してください。[現行の起動・環境変数](operations.md) · [翻訳の許諾と実行経路](ai-translation.md)
+
 ### 4.1 再利用できる既存基盤
 
 - **史料登録・原典**: `POST /api/sources`（オーナー）・`POST /api/sources/:id/originals`・原典プレビュー配信（`originals/[fileId]/preview`）と `sources.vue` 系の画面基盤。
