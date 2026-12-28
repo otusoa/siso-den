@@ -12,6 +12,7 @@ const props = defineProps<{ sourceId: number, version: number, ocrRunId: string,
 const emit = defineEmits<{
   overlay: [manifest: EvaluationArtifactDetailDto['manifest'] | undefined, findings: EvaluationFindingEntry[], selected: EvaluationFindingEntry | undefined]
   locate: [finding: EvaluationFindingEntry]
+  transfer: [candidate: string]
 }>()
 const history = ref<EvaluationHistoryDto['runs']>([])
 const selectedRunId = ref<string>()
@@ -299,7 +300,17 @@ watch([() => selectedRun.value?.artifactId, retryDetail], async ([id], _, onClea
               <dt>OCR文字列</dt><dd class="verbatim">{{ regionOf(selectedFinding)?.text || '文字列なし' }}</dd>
               <dt>AIの根拠</dt><dd class="verbatim">{{ selectedFinding.evidence }}</dd>
               <dt>AIの読み候補</dt>
-              <dd v-if="selectedFinding.candidates?.length"><ul><li v-for="(candidate, index) in selectedFinding.candidates" :key="index" class="verbatim">{{ candidate }}</li></ul></dd>
+              <dd v-if="selectedFinding.candidates?.length">
+                <p v-if="canReview">校訂欄で転記先を選んでから、候補を押してください。</p>
+                <ul>
+                  <li v-for="(candidate, index) in selectedFinding.candidates" :key="index">
+                    <button v-if="canReview && candidate.length" type="button" class="verbatim" :aria-label="`校訂欄に転記：${candidate}`" @click="emit('transfer', candidate)">
+                      {{ candidate }}
+                    </button>
+                    <span v-else class="verbatim">{{ candidate }}</span>
+                  </li>
+                </ul>
+              </dd>
               <dd v-else>候補なし</dd>
               <dt v-if="selectedFinding.rect">検証済み座標（ページ画像のpx）</dt>
               <dd v-if="selectedFinding.rect">{{ selectedFinding.rect.join(', ') }}</dd>

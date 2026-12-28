@@ -376,7 +376,7 @@ out.joinpath('fixture.json').write_text(json.dumps({
         findings: [
           {
             id: 'issue_1', kind: 'issue', issue: 'substitution', evidence: '字形が原典と異なる', rect: [20, 20, 80, 30],
-            range: [0, 1], candidates: ['葛'],
+            range: [0, 1], candidates: ['舊葛󠄀\r\n字'],
           },
           // 座標を復元できないため rect は付けず、AI申告位置 reportedRect のみに保持する
           { id: 'hold_1', kind: 'unreadable', evidence: '行端がかすれて判読不能', reportedRect: [990, 990, 12, 12] },
@@ -1132,8 +1132,41 @@ out.joinpath('fixture.json').write_text(json.dumps({
       await page.getByLabel('所見詳細').waitFor()
       await mobile.getByRole('button', { name: '校訂', exact: true }).click()
       const editor = page.locator('.ocr-editor-content .ProseMirror')
+      await editor.fill('前後')
+      await editor.press('Home')
+      await editor.press('Shift+ArrowRight')
+      await page.getByTestId('mark-ruby').click()
+      await page.getByLabel('「前」の読み').fill('まえ')
+      await page.getByRole('button', { name: '付ける', exact: true }).click()
+      const candidate = page.getByRole('button', { name: /^校訂欄に転記：舊葛/ })
+      await mobile.getByRole('button', { name: '評価', exact: true }).click()
+      await candidate.click()
+      await page.getByText(/ルビと重なっています/).waitFor()
+      await mobile.getByRole('button', { name: '校訂', exact: true }).click()
+      assert.equal(await editor.locator('.siso-ruby-base').textContent(), '前')
+      await editor.press('End')
+      await editor.press('Shift+ArrowLeft')
+      await mobile.getByRole('button', { name: '評価', exact: true }).click()
+      await candidate.click()
+      await page.getByText('読み候補を校訂欄に転記しました。').waitFor()
+      assert.equal(await editor.locator('.siso-ruby-base').textContent(), '前')
+      const diff = page.getByTestId('draft-diff-content')
+      assert.equal(await diff.locator('del').textContent(), '後')
+      assert.equal(await diff.locator('ins').textContent(), '舊葛󠄀\r\n字')
+      await page.getByRole('button', { name: '元に戻す', exact: true }).click()
+      assert.equal(await editor.textContent(), '前まえ後')
+      await page.getByRole('button', { name: 'やり直す', exact: true }).click()
+      assert.equal(await editor.textContent(), '前まえ舊葛󠄀\r\n字')
+      await editor.press('Control+End')
+      await mobile.getByRole('button', { name: '評価', exact: true }).click()
+      await candidate.click()
+      await diff.waitFor()
+      assert.equal(await diff.locator('del').count(), 0)
+      assert.equal(await editor.textContent(), '前まえ舊葛󠄀\r\n字舊葛󠄀\r\n字')
+      await page.getByRole('button', { name: '元に戻す', exact: true }).click()
+      assert.equal(await editor.textContent(), '前まえ舊葛󠄀\r\n字')
       await editor.fill('統合検証の校訂本文')
-      await page.getByTestId('draft-diff-open').click()
+      await page.getByRole('button', { name: '基礎OCRとの違い' }).click()
       await page.getByTestId('draft-diff-content').waitFor()
       const base = await api(`/api/artifacts/${main.altoId}`, {}, researcher.cookie)
       const baseVersionId = (base.body as { editorial: { headArtifactId: string } }).editorial.headArtifactId
@@ -1168,8 +1201,8 @@ out.joinpath('fixture.json').write_text(json.dumps({
 
       // 同じ画面で履歴ナビゲーションによる原典の切り替えを検証する。
       await page.evaluate((query: string) => {
-        const state = { ...history.state, position: history.state.position + 1 }
-        history.pushState(state, '', query)
+        const state = { ...window.history.state, position: window.history.state.position + 1 }
+        window.history.pushState(state, '', query)
         window.dispatchEvent(new PopStateEvent('popstate', { state }))
       }, `?id=${memberSource.sourceId}&artifact=${memberSource.altoId}`)
       await page.getByRole('heading', { name: '一般史料M', exact: true }).waitFor()

@@ -2,6 +2,8 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { EditorContent, useEditor } from '@tiptap/vue-3'
 import { StarterKit } from '@tiptap/starter-kit'
+import { closeHistory } from '@tiptap/pm/history'
+import { TextSelection } from '@tiptap/pm/state'
 import undoIcon from '@material-symbols/svg-400/outlined/undo.svg?url'
 import redoIcon from '@material-symbols/svg-400/outlined/redo.svg?url'
 import type { EditorialMark } from '@siso-den/shared'
@@ -32,6 +34,9 @@ const rubyTarget = ref('')
 const rubyInput = ref<HTMLInputElement>()
 const rubySelection = ref<{ from: number; to: number }>()
 const markMessage = ref('')
+const hasTransferTarget = ref(false)
+const graphemes = new Intl.Segmenter('ja', { granularity: 'grapheme' })
+const markLabels = { ruby: 'ルビ', warichu: '割注', tcy: '縦中横' }
 const editDirection = ref<'horizontal' | 'vertical'>('horizontal')
 const previewDirection = ref<'vertical' | 'horizontal'>('vertical')
 const previewMode = ref<'paged' | 'multicol'>('paged')
@@ -82,6 +87,9 @@ const editor = useEditor({
     // AI-G8: 正規化・trim・改行変換なしでそのまま抽出する
     emit('update:text', extractPlainText(instance.getJSON() as PmDoc))
     emit('update:marks', extractEditorialMarks(instance.getJSON() as PmDoc))
+  },
+  onFocus() {
+    hasTransferTarget.value = true
   },
   onTransaction() {
     void nextTick(recomputePages)
@@ -144,17 +152,67 @@ function cancelRuby() {
 // 外部（履歴から読み込み・系列切替など）から本文とマークを読み込む公開メソッド
 function loadContent(text: string, marks: EditorialMark[]) {
   closeRubyInput()
+  hasTransferTarget.value = false
   if (editor.value) {
     editor.value.commands.setContent(textToProseMirror(text, marks))
   }
   emit('update:text', text)
   void nextTick(recomputePages)
 }
-function focusEditor() {
-  editor.value?.commands.focus('start')
+function focusEditor(atStart = true) {
+  editor.value?.commands.focus(atStart ? 'start' : undefined)
 }
 
-defineExpose({ loadContent, focusEditor })
+function transferCandidate(candidate: string): { error: string } | { before: string; after: string } {
+  const instance = editor.value
+  if (!instance || !props.canEdit || props.saving || !instance.isEditable) {
+    return { error: '現在は校訂欄を編集できません。' }
+  }
+  if (!hasTransferTarget.value) return { error: '校訂欄で文字を選ぶか、挿入位置にカーソルを置いてください。' }
+  if (rubySelection.value) return { error: 'ルビの入力を確定または取り消してから転記してください。' }
+
+  const { doc, selection } = instance.state
+  if (!(selection instanceof TextSelection) || selection.$from.depth !== 1 || selection.$to.depth !== 1) {
+    return { error: '校訂欄の本文で転記範囲を選び直してください。' }
+  }
+  const json = doc.toJSON() as PmDoc
+  const before = extractPlainText(json)
+  const offset = (position: typeof selection.$from) => {
+    const index = position.index(0)
+    const prefix = extractPlainText({ type: 'doc', content: json.content?.slice(0, index) })
+    return prefix.length + (index ? 1 : 0)
+      + position.parent.textBetween(0, position.parentOffset, '', '\n').length
+  }
+  const start = offset(selection.$from)
+  const end = offset(selection.$to)
+  const boundaries = graphemes.segment(before)
+  const isBoundary = (index: number) => index === before.length || boundaries.containing(index)?.index === index
+  if (!isBoundary(start) || !isBoundary(end)) {
+    return { error: '文字の途中が選ばれています。異体字セレクタなどを含む文字全体を選び直してください。' }
+  }
+  const conflicts = new Set(extractEditorialMarks(json)
+    .filter(mark => mark.start < end && start < mark.end)
+    .map(mark => markLabels[mark.type]))
+  if (conflicts.size) {
+    return { error: `${[...conflicts].join('・')}と重なっています。転記範囲を選び直すか、対象の注釈を解除してください。` }
+  }
+  if (!candidate.length || before.slice(start, end) === candidate) {
+    return { error: '転記による本文の変更はありません。' }
+  }
+  // HTMLとして解釈せず、生の改行を保持したマークなしのテキストを一度だけ挿入する。
+  const transaction = instance.state.tr.replaceWith(selection.from, selection.to, instance.schema.text(candidate))
+  const after = extractPlainText(transaction.doc.toJSON() as PmDoc)
+  if (after !== before.slice(0, start) + candidate + before.slice(end)) {
+    return { error: '選択範囲を正確に置き換えられません。本文で範囲を選び直してください。' }
+  }
+  transaction.setSelection(TextSelection.create(transaction.doc, selection.from + candidate.length))
+  instance.view.dispatch(closeHistory(transaction))
+  // 転記の直後の入力も同じ履歴項目に結合させない。
+  instance.view.dispatch(closeHistory(instance.state.tr))
+  return { before, after }
+}
+
+defineExpose({ loadContent, focusEditor, transferCandidate })
 
 const lineHtmls = computed(() => {
   const doc = editor.value?.getJSON() as PmDoc | undefined

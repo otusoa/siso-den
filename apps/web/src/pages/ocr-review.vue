@@ -59,14 +59,22 @@ function loadIntoEditor(text: string, marks: EditorialMark[]) {
 const compareViewMode = ref<'side' | 'unified'>('side')
 const compareVertical = ref(false)
 const draftDiffOpen = ref(false)
-const draftDiffSource = ref<'ocr' | 'saved'>('ocr')
+const draftDiffSource = ref<'ocr' | 'saved' | 'transfer'>('ocr')
+const lastTransfer = ref<{ before: string; after: string }>()
+const transferMessage = ref('')
 const draftDiffVertical = ref(false)
 
 const compareDiffParts = computed(() => compareItems.value.length === 2
   ? computeGraphemeDiff(textOfArtifact(compareItems.value[0]), textOfArtifact(compareItems.value[1]))
   : [])
 const draftDiffBaseText = computed(() => draftDiffSource.value === 'ocr' ? textOfArtifact(selectedBase.value) : lastSavedText.value)
-const draftDiffParts = computed(() => draftDiffOpen.value ? computeGraphemeDiff(draftDiffBaseText.value, draftText.value) : [])
+const draftDiffParts = computed(() => {
+  if (!draftDiffOpen.value) return []
+  if (draftDiffSource.value === 'transfer' && lastTransfer.value) {
+    return computeGraphemeDiff(lastTransfer.value.before, lastTransfer.value.after)
+  }
+  return computeGraphemeDiff(draftDiffBaseText.value, draftText.value)
+})
 
 const state = ref<'loading' | 'ready' | 'error'>('loading')
 const message = ref('')
@@ -294,6 +302,9 @@ async function resetEditorForSeries() {
   copyOcrConfirmOpen.value = false
   saveMessage.value = ''
   saveError.value = ''
+  lastTransfer.value = undefined
+  transferMessage.value = ''
+  if (draftDiffSource.value === 'transfer') draftDiffSource.value = 'ocr'
   adoptMessage.value = ''
   adoptError.value = ''
   conflictHeadId.value = null
@@ -500,6 +511,23 @@ function selectAdoptCandidate(id: string) {
   adoptTargetId.value = id
   showAdoptConfirm.value = false
   adoptMessage.value = ''
+}
+
+async function transferCandidate(candidate: string) {
+  if (!canEditOnSource.value || saving.value) return
+  const result = typesetEditor.value?.transferCandidate(candidate)
+  if (!result || 'error' in result) {
+    transferMessage.value = result?.error ?? '校訂欄を開いて転記先を選択してください。'
+    return
+  }
+  lastTransfer.value = result
+  transferMessage.value = '読み候補を校訂欄に転記しました。'
+  draftDiffSource.value = 'transfer'
+  draftDiffOpen.value = true
+  mobilePane.value = 'editor'
+  editorVisible.value = true
+  await nextTick()
+  typesetEditor.value?.focusEditor(false)
 }
 
 async function saveRevision() {
@@ -760,6 +788,7 @@ onBeforeUnmount(() => page.abort())
               <label><input v-model="evaluationVisible" type="checkbox"> 評価を表示</label>
               <label><input v-model="editorVisible" type="checkbox"> 校訂を表示</label>
             </div>
+            <p v-if="transferMessage" class="save-status" role="status">{{ transferMessage }}</p>
             <div
               ref="editorGrid" class="editor-grid" :data-mobile-pane="mobilePane"
               :class="{ 'hide-evaluation': !evaluationVisible, 'hide-editor': !editorVisible }"
@@ -771,7 +800,7 @@ onBeforeUnmount(() => page.abort())
                   v-if="selectedBase.runId && selectedBase.sourceId === sourceId"
                   :key="selectedBase.id" ref="evaluationHistory" :source-id="selectedBase.sourceId" :version="selectedBase.outputVersion"
                   :ocr-run-id="selectedBase.runId" :alto-artifact-id="selectedBase.id"
-                  @overlay="updateEvaluationOverlay" @locate="locateFinding"
+                  @overlay="updateEvaluationOverlay" @locate="locateFinding" @transfer="transferCandidate"
                 />
                 <div
                   class="pane-edge evaluation-edge" role="separator" aria-orientation="vertical" aria-label="評価欄の幅"
@@ -888,6 +917,7 @@ onBeforeUnmount(() => page.abort())
                     <div class="flex flex-wrap items-center gap-2 my-2">
                       <button type="button" :aria-pressed="draftDiffSource === 'ocr'" @click="draftDiffSource = 'ocr'">基礎OCRとの違い</button>
                       <button type="button" :aria-pressed="draftDiffSource === 'saved'" @click="draftDiffSource = 'saved'">前回保存時からの変更</button>
+                      <button v-if="lastTransfer" type="button" :aria-pressed="draftDiffSource === 'transfer'" @click="draftDiffSource = 'transfer'">直近の転記前後</button>
                       <button type="button" :aria-pressed="draftDiffVertical" @click="draftDiffVertical = !draftDiffVertical">{{ draftDiffVertical ? '横書きで見る' : '縦書きで見る' }}</button>
                     </div>
                     <div class="diff-content" :class="{ vertical: draftDiffVertical }" data-testid="draft-diff-content"><template v-for="(part, i) in draftDiffParts" :key="i"><del v-if="part.type === 'remove'">{{ part.text }}</del><ins v-else-if="part.type === 'add'">{{ part.text }}</ins><span v-else>{{ part.text }}</span></template></div>
