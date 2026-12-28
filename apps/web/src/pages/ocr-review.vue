@@ -5,14 +5,18 @@ import { FetchError, ofetch } from 'ofetch'
 import { CollapsibleContent, CollapsibleRoot, CollapsibleTrigger } from 'reka-ui'
 import {
   artifactDetailDtoSchema,
+  confirmEvaluationPreviewResponseSchema,
   editorialMarkSchema,
   evaluationInputPreviewSchema,
+  evaluationPreviewIssuedDtoSchema,
+  evaluationPreviewStatusDtoSchema,
   evaluationRunDetailDtoSchema,
   listArtifactsDtoSchema,
+  listProviderProfilesDtoSchema,
   listSourcesDtoSchema,
   runDtoSchema,
 } from '@siso-den/shared'
-import type { ArtifactDetailDto, ArtifactDto, CreateEvaluationRunRequest, EditorialMark, EvaluationArtifactDetailDto, EvaluationFindingEntry, EvaluationRunDetailDto, SourceDto } from '@siso-den/shared'
+import type { ArtifactDetailDto, ArtifactDto, CreateEvaluationPreviewRequest, CreateEvaluationRunRequest, EditorialMark, EvaluationArtifactDetailDto, EvaluationFindingEntry, EvaluationPreviewIssuedDto, EvaluationRunDetailDto, ProviderProfilePublicDto, SourceDto } from '@siso-den/shared'
 import OcrTypesetEditor from '../components/reader/OcrTypesetEditor.vue'
 import OcrEvaluationHistory from '../components/reader/OcrEvaluationHistory.vue'
 import OcrOriginalViewer from '../components/reader/OcrOriginalViewer.vue'
@@ -245,7 +249,98 @@ const pairedRaw = computed(() => artifacts.value.some(row => row.kind === 'ocr_r
 
 watch([selectedBaseId, previewPage], () => { evaluationLine.value = '' })
 watch(manualRegion, region => { if (region) evaluationLine.value = '' })
-watch(evaluationTarget, () => { evaluationPreview.value = undefined })
+watch(evaluationTarget, () => { evaluationPreview.value = undefined; c2Preview.value = undefined })
+
+// ---- C2 外部送信のPreview・明示同意・Confirm（C1のローカルモック経路とは独立。通信先はローカルstubのみ） ----
+const c2Profiles = ref<ProviderProfilePublicDto[]>([])
+const c2ProfileKey = ref('')
+const c2Preview = ref<EvaluationPreviewIssuedDto>()
+const c2ConsentChecked = ref(false)
+const c2Busy = ref(false)
+const c2ConfirmUncertain = ref(false)
+const c2Message = ref('')
+
+async function loadC2Profiles() {
+  const raw = await ofetch('/api/provider-profiles', { retry: 0, cache: 'no-store' })
+  const parsed = listProviderProfilesDtoSchema.parse(raw).profiles
+  c2Profiles.value = parsed
+  if (!c2ProfileKey.value || !parsed.some(p => p.profileKey === c2ProfileKey.value)) c2ProfileKey.value = parsed[0]?.profileKey ?? ''
+}
+
+async function previewC2ExternalTransfer() {
+  const base = selectedBase.value
+  if (!base?.runId || !evaluationTarget.value || c2Busy.value || !c2ProfileKey.value) return
+  c2Busy.value = true
+  c2Message.value = ''
+  try {
+    await loadC2Profiles()
+    if (!c2ProfileKey.value) throw new Error('no_profile')
+    const body: CreateEvaluationPreviewRequest = {
+      inputVersion: base.outputVersion,
+      ocrRunId: base.runId,
+      altoArtifactId: base.id,
+      profileKey: c2ProfileKey.value,
+      purpose: 'ocr_evaluate',
+      targets: [evaluationTarget.value],
+      display: 'markers', paddingX: 24, paddingY: 12,
+    }
+    const raw = await ofetch(`/api/sources/${base.sourceId}/evaluation-previews`, { method: 'POST', body, retry: 0 })
+    c2Preview.value = evaluationPreviewIssuedDtoSchema.parse(raw)
+    c2ConsentChecked.value = false
+    c2ConfirmUncertain.value = false
+  } catch (error) {
+    c2Preview.value = undefined
+    c2Message.value = evaluationErrorMessage(error, '外部送信Previewを発行できませんでした。権利ルールとProvider Profileのowner登録を確認してください。')
+  } finally {
+    c2Busy.value = false
+  }
+}
+
+async function confirmC2ExternalTransfer() {
+  const pv = c2Preview.value
+  if (!pv || !c2ConsentChecked.value || c2Busy.value || c2ConfirmUncertain.value) return
+  c2Busy.value = true
+  c2Message.value = ''
+  try {
+    const raw = await ofetch(`/api/evaluation-previews/${pv.previewId}/confirm`, {
+      method: 'POST', body: { previewDigest: pv.previewDigest, consentAccepted: true }, retry: 0,
+    })
+    const res = confirmEvaluationPreviewResponseSchema.parse(raw)
+    c2Preview.value = undefined
+    c2ConsentChecked.value = false
+    await router.replace({ query: { ...route.query, evaluation: res.runId } })
+  } catch (error) {
+    const rejected = error instanceof FetchError && (error.statusCode ?? 500) < 500
+    c2ConfirmUncertain.value = !rejected
+    c2Message.value = rejected
+      ? evaluationErrorMessage(error, '同意・実行を確定できませんでした。')
+      : '確定結果を確認できませんでした。POSTは再送せず、下の「GETで状態を確認する」で実行履歴を照合してください。'
+  } finally {
+    c2Busy.value = false
+  }
+}
+
+async function checkC2PreviewStatus() {
+  const pv = c2Preview.value
+  if (!pv || c2Busy.value) return
+  c2Busy.value = true
+  try {
+    const raw = await ofetch(`/api/evaluation-previews/${pv.previewId}`, { retry: 0, cache: 'no-store' })
+    const st = evaluationPreviewStatusDtoSchema.parse(raw)
+    if (st.consumed && st.consumedRunId) {
+      c2Preview.value = undefined
+      c2ConfirmUncertain.value = false
+      await router.replace({ query: { ...route.query, evaluation: st.consumedRunId } })
+    } else {
+      c2ConfirmUncertain.value = false
+      c2Message.value = st.consumed ? '同意は消費済みです。' : 'Previewはまだ消費されていません。期限を確認して再度同意してください。'
+    }
+  } catch {
+    c2Message.value = '状態を取得できませんでした。通信が回復するまで再送せず待ってください。'
+  } finally {
+    c2Busy.value = false
+  }
+}
 watch(selectedBaseId, () => {
   evaluationMessage.value = ''
   evaluationStartUncertain.value = false
@@ -911,6 +1006,7 @@ function handleBeforeUnload(event: BeforeUnloadEvent) {
 }
 
 onMounted(loadInitial)
+onMounted(() => { void loadC2Profiles().catch(() => {}) })
 onMounted(() => window.addEventListener('beforeunload', handleBeforeUnload))
 onBeforeUnmount(() => {
   window.removeEventListener('beforeunload', handleBeforeUnload)
@@ -1185,6 +1281,39 @@ onBeforeUnmount(() => {
                       </ul>
                       <button type="button" :disabled="evaluationBusy || evaluationStartUncertain" @click="startEvaluation">評価を開始する</button>
                       <button type="button" :disabled="evaluationBusy" @click="evaluationPreview = undefined">選択に戻る</button>
+                    </div>
+
+                    <div class="mt-3 border-t pt-3" aria-label="外部送信の安全確認（C2）">
+                      <h3>C2 外部送信のPreview・同意（ローカルstub専用）</h3>
+                      <p class="muted">実Providerへは送信しません。権利・Provider条件・予算を確認し、15分間有効なPreviewにのみ同意します。</p>
+                      <label>送信先Profile
+                        <select v-model="c2ProfileKey" :disabled="c2Busy" data-testid="c2-profile-select">
+                          <option v-for="p in c2Profiles" :key="p.profileKey" :value="p.profileKey">{{ p.profileKey }}（{{ p.finalProviderId }} / {{ p.modelId }}）</option>
+                        </select>
+                      </label>
+                      <p v-if="!c2Profiles.length" class="muted">登録済みのProvider Profileがありません。owner登録を確認してください。</p>
+                      <button type="button" :disabled="!evaluationTarget || c2Busy || c2ConfirmUncertain" data-testid="c2-preview-button" @click="previewC2ExternalTransfer">外部送信のPreviewを作成</button>
+                      <div v-if="c2Preview" role="region" aria-label="C2外部送信Previewの確認" data-testid="c2-preview-panel" class="mt-2">
+                        <h4>送信内容と同意（{{ new Date(c2Preview.expiresAt).toLocaleTimeString() }} まで）</h4>
+                        <p>送信先: Gateway {{ c2Preview.display.gatewayId || 'なし' }} / 最終 {{ c2Preview.display.finalProviderId }} · モデル {{ c2Preview.display.modelId }}</p>
+                        <p>目的: {{ c2Preview.display.purpose }} · 見積 {{ c2Preview.display.estimatedCostCents }} セント（1回上限 {{ c2Preview.display.maxRequestCents }} セント） · 権利版 {{ c2Preview.display.rightsRevisionCount }} 件 · Profile版 {{ c2Preview.display.profileRevisionNo }}</p>
+                        <ul>
+                          <li v-for="region in c2Preview.display.regions" :key="region.id">
+                            {{ region.page }}ページ · {{ region.rect.join(', ') }} px
+                            <p>{{ region.text || '対象領域にOCR文字列がありません。' }}</p>
+                          </li>
+                        </ul>
+                        <label class="block my-2">
+                          <input v-model="c2ConsentChecked" type="checkbox" data-testid="c2-consent-checkbox" :disabled="c2Busy || c2ConfirmUncertain" />
+                          上記の送信先・範囲・目的・費用見積に同意します（1回限り有効）
+                        </label>
+                        <button type="button" :disabled="c2Busy || !c2ConsentChecked || c2ConfirmUncertain" data-testid="c2-confirm-button" @click="confirmC2ExternalTransfer">同意して実行する</button>
+                        <button type="button" :disabled="c2Busy" @click="c2Preview = undefined">取り消す</button>
+                        <div v-if="c2ConfirmUncertain" class="mt-2">
+                          <button type="button" :disabled="c2Busy" data-testid="c2-check-status" @click="checkC2PreviewStatus">GETで状態を確認する</button>
+                        </div>
+                      </div>
+                      <p v-if="c2Message" role="status" data-testid="c2-message">{{ c2Message }}</p>
                     </div>
                   </section>
                 </div>

@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm'
+import { and, eq, inArray } from 'drizzle-orm'
 import { defineHandler } from 'nitro'
 import { evaluationRunDetailDtoSchema, publicEvaluationManifestSchema, type PublicEvaluationManifestDto } from '@siso-den/shared'
 import { z } from 'zod'
@@ -7,6 +7,7 @@ import { authorizeSourceReader, readError } from '../../../auth/source-reader'
 import { attempts, artifacts, runs, sources } from '../../../db/schema'
 import { failureCodeFromRun, matchesRelatedQuery, ocrRunIdFromRunResult, publicManifestFromRunResult } from '../../../evaluation/dto'
 import { toRunDto } from '../../../runs/dto'
+import { C2_RUN_KIND } from '../../../c2/constants'
 
 // 評価Run詳細 GET /api/evaluations/runs/:id（Attemptの result・内部送信前記録は返さない）
 export default defineHandler(async (event) => {
@@ -18,7 +19,7 @@ export default defineHandler(async (event) => {
 
   const [found] = await reader.db.select({ run: runs }).from(runs)
     .innerJoin(sources, eq(sources.id, runs.sourceId))
-    .where(and(eq(runs.id, id.data), eq(runs.kind, 'ocr_evaluate'), reader.canRead))
+    .where(and(eq(runs.id, id.data), inArray(runs.kind, ['ocr_evaluate', C2_RUN_KIND]), reader.canRead))
   if (!found) return readError('NOT_FOUND', '対象のRunが見つかりません', 404)
 
   const run = found.run

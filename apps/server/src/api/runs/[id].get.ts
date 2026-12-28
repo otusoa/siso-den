@@ -6,6 +6,7 @@ import { getAuth, mayRead } from '../../auth/auth'
 import { getDatabase } from '../../db/connection'
 import { attempts, runs, sources } from '../../db/schema'
 import { toRunDto } from '../../runs/dto'
+import { C2_RUN_KIND } from '../../c2/constants'
 
 const error = (code: string, message: string, status: number) => Response.json(
   apiErrorSchema.parse({ error: { code, message } }), { status, headers: { 'cache-control': 'no-store' } },
@@ -42,7 +43,7 @@ export default defineHandler(async (event) => {
     attempts: rows.map((row) => ({
       ...row,
       // 評価Runの内部記録（送信前記録・来歴JSON）は公開Run詳細では返さない
-      result: found.run.kind === 'ocr_evaluate' ? null : row.result,
+      result: found.run.kind === 'ocr_evaluate' || found.run.kind === C2_RUN_KIND ? null : row.result,
       createdAt: row.createdAt.toISOString(),
     })),
   })

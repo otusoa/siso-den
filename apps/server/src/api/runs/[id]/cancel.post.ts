@@ -6,6 +6,8 @@ import { canCancelRun, getAuth, mayRead } from '../../../auth/auth'
 import { getDatabase } from '../../../db/connection'
 import { runs, sources } from '../../../db/schema'
 import { jsonResponse, toRunDto } from '../../../runs/dto'
+import { C2_RUN_KIND } from '../../../c2/constants'
+import { releaseC2ReservationForCancelledRun } from '../../../c2/worker'
 
 // OCR Run の取消 POST /api/runs/:id/cancel（詳細設計 §3.4）
 const error = (code: string, message: string, status: number) => Response.json(
@@ -37,10 +39,16 @@ export default defineHandler(async (event) => {
     .set({ status: 'cancelled', finalizedAt: new Date() })
     .where(and(eq(runs.id, runId.data), inArray(runs.status, ['pending', 'running'])))
     .returning()
-  if (cancelled) return jsonResponse(toRunDto(cancelled))
+  if (cancelled) {
+    if (cancelled.kind === C2_RUN_KIND) await releaseC2ReservationForCancelledRun(db.$client, runId.data)
+    return jsonResponse(toRunDto(cancelled))
+  }
 
   const [current] = await db.select().from(runs).where(eq(runs.id, runId.data))
   // 既に cancelled の場合は冪等に現在状態を返す
-  if (current?.status === 'cancelled') return jsonResponse(toRunDto(current))
+  if (current?.status === 'cancelled') {
+    if (current.kind === C2_RUN_KIND) await releaseC2ReservationForCancelledRun(db.$client, runId.data)
+    return jsonResponse(toRunDto(current))
+  }
   return error('RUN_NOT_CANCELLABLE', '終了済みのRunは取消できません', 409)
 })

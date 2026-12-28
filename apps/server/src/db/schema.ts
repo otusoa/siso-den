@@ -1,4 +1,5 @@
-import { bigint, boolean, foreignKey, integer, jsonb, pgSchema, primaryKey, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core'
+import { bigint, boolean, check, foreignKey, index, integer, jsonb, pgSchema, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import { sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { user } from '../auth/schema.ts'
 
@@ -61,6 +62,7 @@ export const budgets = siso.table('budgets', {
   limitCents: integer('limit_cents').notNull(),
   reservedCents: integer('reserved_cents').notNull().default(0),
   usedCents: integer('used_cents').notNull().default(0),
+  uncertainCents: integer('uncertain_cents').notNull().default(0),
 })
 
 export const runStatus = ['pending', 'running', 'awaiting_review', 'succeeded', 'failed', 'unknown', 'cancelled'] as const
@@ -143,4 +145,128 @@ export const artifactAdoptions = siso.table('artifact_adoptions', {
     columns: [table.sourceId, table.version],
     foreignColumns: [sourceRevisions.sourceId, sourceRevisions.version],
   }).onDelete('restrict'),
+])
+
+// ---- Phase C2 外部送信安全基盤（C2-S9-01〜07 決定に基づく追加のみのスキーマ） ----
+// 残高の正本は budgets（used_cents / reserved_cents / uncertain_cents / limit_cents）。独立の予算残高表は作らない。
+
+// 権利ルールの不変版。source_id を基本単位とし、artifact_id 指定時のみ特定Artifactへの追加制限を表す。
+export const rightsRuleRevisions = siso.table('rights_rule_revisions', {
+  id: uuid().defaultRandom().primaryKey(),
+  sourceId: integer('source_id').notNull().references(() => sources.id, { onDelete: 'restrict' }),
+  artifactId: uuid('artifact_id').references(() => artifacts.id, { onDelete: 'restrict' }),
+  revisionNo: integer('revision_no').notNull(),
+  rules: jsonb().notNull(),
+  evidence: jsonb().notNull(),
+  contentSha256: text('content_sha256').notNull(),
+  createdBy: text('created_by').notNull().references(() => user.id, { onDelete: 'restrict' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  // artifact_id IS NULL の史料共通版でも同版重複を許さない（PostgreSQL 17の NULLS NOT DISTINCT）
+  unique('rights_rule_revisions_uniq').on(table.sourceId, table.artifactId, table.revisionNo).nullsNotDistinct(),
+])
+
+// 既存の parent_artifact_id・run_id・original_file_id で表せる由来は重複させず、追加の多対多入力由来のみを保持する。
+export const artifactInputRelations = siso.table('artifact_input_relations', {
+  childArtifactId: uuid('child_artifact_id').notNull().references(() => artifacts.id, { onDelete: 'restrict' }),
+  parentArtifactId: uuid('parent_artifact_id').notNull().references(() => artifacts.id, { onDelete: 'restrict' }),
+  relation: text().notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  primaryKey({ columns: [table.childArtifactId, table.parentArtifactId, table.relation] }),
+  check('artifact_input_no_self', sql`${table.childArtifactId} <> ${table.parentArtifactId}`),
+  index('artifact_input_relations_parent_idx').on(table.parentArtifactId),
+])
+
+// Provider Profile の不変版。APIキー等の秘密は保存せず、secretRef（環境変数名の参照文字列）のみを body に含める。
+export const providerProfileRevisions = siso.table('provider_profile_revisions', {
+  id: uuid().defaultRandom().primaryKey(),
+  profileKey: text('profile_key').notNull(),
+  revisionNo: integer('revision_no').notNull(),
+  body: jsonb().notNull(),
+  contentSha256: text('content_sha256').notNull(),
+  createdBy: text('created_by').notNull().references(() => user.id, { onDelete: 'restrict' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  unique('provider_profile_revisions_uniq').on(table.profileKey, table.revisionNo),
+])
+
+// 不変Preview本体とConsent消費状態を統合した表（C2-PoC-05 B案 / S9-03）。
+// 直接UPDATE・DELETEはアプリロールからREVOKEし、consume_preview()（SECURITY DEFINER）経由でのみ消費する。
+export const evaluationPreviews = siso.table('evaluation_previews', {
+  id: uuid().defaultRandom().primaryKey(),
+  requestedBy: text('requested_by').notNull().references(() => user.id, { onDelete: 'restrict' }),
+  previewDigest: text('preview_digest').notNull().unique('evaluation_previews_digest_unique'),
+  payloadDigest: text('payload_digest').notNull(),
+  immutable: jsonb().notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  consentedAt: timestamp('consented_at', { withTimezone: true }),
+  consentedBy: text('consented_by').references(() => user.id, { onDelete: 'restrict' }),
+  consumedAt: timestamp('consumed_at', { withTimezone: true }),
+  consumedBy: text('consumed_by').references(() => user.id, { onDelete: 'restrict' }),
+  consumedRunId: uuid('consumed_run_id').references(() => runs.id, { onDelete: 'restrict' }),
+  idempotencyKey: text('idempotency_key').unique('evaluation_previews_idempotency_unique'),
+}, (table) => [
+  uniqueIndex('evaluation_previews_consumed_run_uniq').on(table.consumedRunId).where(sql`${table.consumedRunId} is not null`),
+])
+
+// Run作成前の拒否も含む判定の最小追記記録（Event Storeではない）。
+export const transferDecisions = siso.table('transfer_decisions', {
+  id: uuid().defaultRandom().primaryKey(),
+  previewId: uuid('preview_id').references(() => evaluationPreviews.id, { onDelete: 'restrict' }),
+  runId: uuid('run_id').references(() => runs.id, { onDelete: 'restrict' }),
+  attemptId: uuid('attempt_id').references(() => attempts.id, { onDelete: 'restrict' }),
+  stage: text().notNull(),
+  allowed: boolean().notNull(),
+  reasonCodes: jsonb('reason_codes').notNull(),
+  policyVersion: text('policy_version').notNull(),
+  contextSha256: text('context_sha256'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
+// Attemptの通信5状態×費用4状態の遷移を残す追記専用履歴（現状値の正本は siso.attempts）。
+export const attemptTransferEvents = siso.table('attempt_transfer_events', {
+  id: uuid().defaultRandom().primaryKey(),
+  attemptId: uuid('attempt_id').notNull().references(() => attempts.id, { onDelete: 'restrict' }),
+  eventSeq: integer('event_seq').notNull(),
+  commState: text('comm_state').notNull(),
+  costState: text('cost_state').notNull(),
+  meta: jsonb().notNull().default({}),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  unique('attempt_transfer_events_uniq').on(table.attemptId, table.eventSeq),
+  check('attempt_transfer_events_comm_state', sql`${table.commState} in ('denied','failed_before_dispatch','dispatch_started','response_received','unknown')`),
+  check('attempt_transfer_events_cost_state', sql`${table.costState} in ('reserved','uncertain','settled','released')`),
+])
+
+// 予約・返却・精算の現在状態行（CAS対象）。残高カウンタ自体は siso.budgets を更新する。
+export const budgetReservations = siso.table('budget_reservations', {
+  id: uuid().defaultRandom().primaryKey(),
+  runId: uuid('run_id').notNull().unique('budget_reservations_run_unique').references(() => runs.id, { onDelete: 'restrict' }),
+  attemptId: uuid('attempt_id').references(() => attempts.id, { onDelete: 'restrict' }),
+  budgetId: uuid('budget_id').notNull().references(() => budgets.id, { onDelete: 'restrict' }),
+  reservedCents: integer('reserved_cents').notNull(),
+  chargedCents: integer('charged_cents'),
+  state: text().notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  check('budget_reservations_state_check', sql`${table.state} in ('reserved','released','settled','uncertain')`),
+])
+
+// 予算操作の追記のみの台帳履歴。idempotency_key UNIQUE で二重加算をDB制約でも防ぐ。
+export const budgetLedgerEntries = siso.table('budget_ledger_entries', {
+  id: uuid().defaultRandom().primaryKey(),
+  idempotencyKey: text('idempotency_key').notNull().unique('budget_ledger_entries_idempotency_unique'),
+  reservationId: uuid('reservation_id').references(() => budgetReservations.id, { onDelete: 'restrict' }),
+  budgetId: uuid('budget_id').references(() => budgets.id, { onDelete: 'restrict' }),
+  kind: text().notNull(),
+  reservedDelta: integer('reserved_delta').notNull().default(0),
+  spentDelta: integer('spent_delta').notNull().default(0),
+  uncertainDelta: integer('uncertain_delta').notNull().default(0),
+  meta: jsonb().notNull().default({}),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  check('budget_ledger_entries_kind_check', sql`${table.kind} in ('reserve','release','settle','uncertain','adjust')`),
 ])

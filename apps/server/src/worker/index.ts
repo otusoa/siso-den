@@ -6,6 +6,7 @@ import { getOcrConfig } from '../ocr/config.ts'
 import { createOcrTask } from './ocr-task.ts'
 import { createEvaluationTask } from './evaluation-task.ts'
 import { createLocalEvaluationMock, isLocalEvaluationMockEnabled } from './evaluation-mock.ts'
+import { createC2TransferTask } from '../c2/worker.ts'
 
 // 製品 OCR Worker の起動エントリ。
 // 実行方法: node --env-file-if-exists=.env apps/server/src/worker/index.ts
@@ -36,6 +37,9 @@ if (process.env.SISO_WORKER_APPLY_MIGRATIONS !== 'false') {
   const sqlPath = fileURLToPath(new URL('../db/register-ocr-job.sql', import.meta.url))
   const sql = await readFile(sqlPath, 'utf8')
   await taskPool.query(sql)
+  // C2専用の登録関数（register-c2-job.sql）はC1関数を変更せず追加する
+  const c2SqlPath = fileURLToPath(new URL('../db/register-c2-job.sql', import.meta.url))
+  await taskPool.query(await readFile(c2SqlPath, 'utf8'))
 }
 
 // C1の製品Workerでは評価の実行系をローカルモック固定とし、SISO_EVALUATION_PROVIDER 等の実Provider設定は読まない。
@@ -64,10 +68,12 @@ const runner = await run({
       pool: taskPool,
       mock: createLocalEvaluationMock(),
     }),
+    // C2専用Task 'c2:transfer'：物理接続先は 127.0.0.1 のローカルstub限定・ダミーBearer固定。実Provider接続経路は持たない。
+    'c2:transfer': createC2TransferTask({ pool: taskPool, storageRoot }),
   },
 })
 
-console.log('OCR Worker を起動しました（task: ocr:run, ocr:evaluate）')
+console.log('OCR Worker を起動しました（task: ocr:run, ocr:evaluate, c2:transfer [C2はローカルstub専用]）')
 let stopping = false
 async function shutdown() {
   if (stopping) return

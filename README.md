@@ -38,6 +38,16 @@ Node.js 24.x と pnpm 12.29.0 を使用します。リポジトリ直下で `pnp
 - **マイグレーション適用時の注意**: 既存DBに `0002` のマイグレーション（`artifacts` の3列追加・`editorial_series`・`artifact_adoptions` 作成）を適用したら、**必ず `apps/server/src/db/permissions.sql` を再適用**してください（`artifacts` の全体UPDATE権限のREVOKEと新規テーブルのGRANTが含まれます）。
 - 製品E2Eスクリプトはリポジトリ直下の `test/` ディレクトリにまとめています（実行方法と前提は `test/README.md` を参照）。
 
+## Phase C2（外部送信安全基盤：ローカルstub専用・実Provider通信禁止）
+
+C1の `POST /api/sources/:id/evaluation-runs`・`ocr:evaluate` Task・`ocr_evaluate` Run kind・ローカルモックWorkerは変更していません。C2は専用の経路を使います。
+
+- API: `POST /api/sources/:id/evaluation-previews`（Preview発行・15分TTL・strict入力）、`GET /api/evaluation-previews/:id`（本人のみ・`consumedRunId`照合）、`POST /api/evaluation-previews/:id/confirm`（bodyは `previewDigest` と `consentAccepted: true` のみ・任意で `Idempotency-Key` ヘッダー）。管理は `POST /api/rights-revisions`・`POST /api/provider-profiles`（ともにowner限定・新Revision追記）と `GET` 一覧。Run詳細・評価履歴・成果詳細・取消は既存APIをC2 Run kind `ocr_ai_transfer` も読めるようにして再利用しています（`attempt.result` の非公開は維持）。画面は `/ocr-review` の「C2 外部送信のPreview・同意」パネルです。
+- DBスキーマ: 新規8表＋`siso.budgets.uncertain_cents`（残高の正本は `siso.budgets` の `used_cents`・`reserved_cents`・`uncertain_cents`・`limit_cents`）。`evaluation_previews` への直接UPDATE/DELETEはREVOKEされ、`SECURITY DEFINER` の `siso.consume_preview()` のEXECUTEのみに限定されています。データ投入後のロールバックはDROP/DELETEを行わずforward-onlyです。
+- マイグレーション・権限の適用順序: `drizzle-kit migrate` → `src/db/c2-transfer.sql` → `src/db/permissions.sql` → Graphileスキーマ適用 → `register-ocr-job.sql`・`register-c2-job.sql`（C2ジョブ登録関数はWorker起動時にも自動適用されます）。
+- 実行環境: 予算枠はラベル `c2:transfer:budget` の行を管理者が事前作成して `limit_cents` を設定します（任意UUIDで固定する場合は `SISO_C2_TRANSFER_BUDGET_ID` をその行に指定。アプリは `limit_cents` を上書きしません）。Workerの物理接続先は `SISO_C2_LOCAL_STUB_URL`（`http://127.0.0.1:<port>` のみ受理）で、未設定・外部URL・`SISO_C2_REAL_PROVIDER_ENABLED` 設定時はすべてFail-Closedで拒否します。認証ヘッダーは固定ダミー値のみで、実Provider APIキーは読み込みません。
+- 検証: 新規Unit/IntegrationテストはVitest（`apps/server/vitest.c2.config.mjs`・`vitest.c2-integration.config.mjs`）。製品E2Eは隔離DB・ロールを自動作成・削除する `node --experimental-transform-types test/c2-external-transfer-e2e.mjs`（実Nitro HTTP・Playwrightブラウザ・ローカルstubを使用）です。
+
 ## 第1期再設計の基盤PoC
 
 Vue・Vite・Nitro の最小構成を Node.js 24.19.0 と pnpm 12.29.0 で検証しています。

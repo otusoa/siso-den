@@ -402,3 +402,195 @@ export const evaluationArtifactDetailDtoSchema = z.object({
   reviews: z.array(evaluationReviewDtoSchema),
 })
 export type EvaluationArtifactDetailDto = z.infer<typeof evaluationArtifactDetailDtoSchema>
+
+// ---- Phase C2 外部送信安全基盤（C1の ?preview=true・mock開始APIとは分離した専用契約） ----
+// sourceId はRESTパスのみから取り、本文・画像・digest・価格・予算枠のクライアント指定は strict で拒否する。
+
+const sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/)
+const epochMsSchema = z.number().int().positive()
+
+export const createEvaluationPreviewRequestSchema = z.strictObject({
+  inputVersion: z.number().int().positive(),
+  ocrRunId: z.uuid(),
+  altoArtifactId: z.uuid().optional(),
+  profileKey: z.string().min(1).max(120),
+  purpose: z.literal('ocr_evaluate'),
+  targets: z.array(evaluationTargetRequestSchema).min(1).max(50),
+  display: z.enum(['markers', 'outline']).default('markers'),
+  paddingX: z.number().int().min(0).max(200).default(24),
+  paddingY: z.number().int().min(0).max(200).default(12),
+})
+export type CreateEvaluationPreviewRequest = z.infer<typeof createEvaluationPreviewRequestSchema>
+
+// 研究者に見せるPreview表示用DTO。画像Base64・権利Evidence・内部メタデータ・secretRefは含めない。
+export const evaluationPreviewDisplaySchema = z.object({
+  sourceId: z.number().int(),
+  inputVersion: z.number().int(),
+  ocrRunId: z.uuid(),
+  altoArtifactId: z.uuid(),
+  regions: z.array(z.object({
+    id: z.string(),
+    page: z.number().int(),
+    rect: evaluationRectSchema,
+    text: z.string(),
+  })),
+  gatewayId: z.string().nullable(),
+  finalProviderId: z.string(),
+  modelId: z.string(),
+  purpose: z.string(),
+  priceRevision: z.string(),
+  estimatedCostCents: z.number().int(),
+  maxRequestCents: z.number().int(),
+  rightsRevisionCount: z.number().int(),
+  profileRevisionNo: z.number().int(),
+  policyVersion: z.string(),
+})
+export type EvaluationPreviewDisplayDto = z.infer<typeof evaluationPreviewDisplaySchema>
+
+export const evaluationPreviewIssuedDtoSchema = z.object({
+  previewId: z.uuid(),
+  previewDigest: sha256HexSchema,
+  expiresAt: z.iso.datetime(),
+  display: evaluationPreviewDisplaySchema,
+})
+export type EvaluationPreviewIssuedDto = z.infer<typeof evaluationPreviewIssuedDtoSchema>
+
+export const evaluationPreviewStatusDtoSchema = evaluationPreviewIssuedDtoSchema.extend({
+  consumed: z.boolean(),
+  consumedRunId: z.uuid().nullable(),
+})
+export type EvaluationPreviewStatusDto = z.infer<typeof evaluationPreviewStatusDtoSchema>
+
+export const confirmEvaluationPreviewRequestSchema = z.strictObject({
+  previewDigest: sha256HexSchema,
+  consentAccepted: z.literal(true),
+})
+export type ConfirmEvaluationPreviewRequest = z.infer<typeof confirmEvaluationPreviewRequestSchema>
+
+export const confirmEvaluationPreviewResponseSchema = z.object({
+  runId: z.uuid(),
+})
+export type ConfirmEvaluationPreviewResponse = z.infer<typeof confirmEvaluationPreviewResponseSchema>
+
+// Rights Registry（owner限定の登録・認可済み閲覧）
+export const rightsConditionSchema = z.strictObject({
+  type: z.enum(['zero-data-retention', 'no-model-training', 'research-purpose-only', 'manual-review-confirmed']),
+})
+const stringListSchema = z.array(z.string().min(1).max(120)).min(1).max(50)
+export const rightsRuleSchema = z.strictObject({
+  effect: z.enum(['permit', 'prohibit', 'unknown']),
+  action: z.literal('external-ai-transfer'),
+  purposes: stringListSchema.optional(),
+  providerIds: stringListSchema.optional(),
+  gatewayIds: stringListSchema.optional(),
+  models: stringListSchema.optional(),
+  regions: stringListSchema.optional(),
+  retentionPolicies: z.array(z.enum(['zero-retention', 'limited-retention', 'unknown'])).min(1).max(5).optional(),
+  trainingPolicies: z.array(z.enum(['not-used', 'used', 'unknown'])).min(1).max(5).optional(),
+  validUntilMs: epochMsSchema.optional(),
+  reviewDueAtMs: epochMsSchema.optional(),
+  evidenceIds: z.array(z.string().min(1).max(80)).min(1).max(50),
+  constraints: z.array(rightsConditionSchema).max(10).optional(),
+})
+export type RightsRule = z.infer<typeof rightsRuleSchema>
+
+export const rightsEvidenceSchema = z.strictObject({
+  id: z.string().min(1).max(80),
+  basisType: z.string().min(1).max(80),
+  uri: z.string().regex(/^https:\/\/\S+$/).max(2000),
+  verifiedBy: z.string().min(1).max(120),
+  verifiedAtMs: epochMsSchema,
+  reviewDueAtMs: epochMsSchema.optional(),
+  evidenceArtifactId: z.uuid().optional(),
+})
+export type RightsEvidence = z.infer<typeof rightsEvidenceSchema>
+
+export const createRightsRevisionRequestSchema = z.strictObject({
+  sourceId: z.number().int().positive(),
+  artifactId: z.uuid().optional(),
+  rules: z.array(rightsRuleSchema).min(1).max(100),
+  evidence: z.array(rightsEvidenceSchema).min(1).max(50),
+})
+export type CreateRightsRevisionRequest = z.infer<typeof createRightsRevisionRequestSchema>
+
+export const rightsRevisionDtoSchema = z.object({
+  id: z.uuid(),
+  sourceId: z.number().int(),
+  artifactId: z.uuid().nullable(),
+  revisionNo: z.number().int(),
+  contentSha256: sha256HexSchema,
+  rules: z.array(rightsRuleSchema),
+  evidence: z.array(rightsEvidenceSchema),
+  createdAt: z.string(),
+})
+export type RightsRevisionDto = z.infer<typeof rightsRevisionDtoSchema>
+export const listRightsRevisionsDtoSchema = z.object({ revisions: z.array(rightsRevisionDtoSchema) })
+
+// Provider Profile Revision（owner限定の登録・認可済み閲覧。secretRefは環境変数名の参照のみでキー値を保存しない）
+const retentionValueSchema = z.enum(['zero', 'none', 'limited', 'unknown'])
+export const providerProfileBodySchema = z.strictObject({
+  profileKey: z.string().min(1).max(120),
+  route: z.enum(['gateway', 'direct']),
+  gateway: z.strictObject({
+    id: z.string().min(1).max(80),
+    operator: z.string().max(200).optional(),
+    origin: z.string().regex(/^https:\/\/\S+$/),
+    verified: z.boolean(),
+    reviewDueAtMs: epochMsSchema,
+    retention: z.strictObject({ inference: retentionValueSchema, monitoring: retentionValueSchema, abuse: retentionValueSchema, cacheFiles: retentionValueSchema }),
+    trainingPolicy: z.enum(['not-used', 'used', 'unknown']),
+    zdrSupported: z.boolean(),
+    zdrEnabled: z.boolean(),
+    processingRegions: z.array(z.string().min(1).max(40)).max(20),
+    evidenceUrls: z.array(z.string().regex(/^https:\/\/\S+$/)).min(1).max(20),
+    verifiedBy: z.string().min(1).max(120),
+    verifiedAtMs: epochMsSchema,
+  }).nullable().optional(),
+  finalProvider: z.strictObject({
+    id: z.string().min(1).max(80),
+    organization: z.string().max(200).optional(),
+    origin: z.string().regex(/^https:\/\/\S+$/),
+    verified: z.boolean(),
+    reviewDueAtMs: epochMsSchema,
+    retention: z.strictObject({ inference: retentionValueSchema, monitoring: retentionValueSchema, abuse: retentionValueSchema, cacheFiles: retentionValueSchema }),
+    trainingPolicy: z.enum(['not-used', 'used', 'unknown']),
+    zdrSupported: z.boolean(),
+    zdrEnabled: z.boolean(),
+    processingRegions: z.array(z.string().min(1).max(40)).max(20),
+    evidenceUrls: z.array(z.string().regex(/^https:\/\/\S+$/)).min(1).max(20),
+    verifiedBy: z.string().min(1).max(120),
+    verifiedAtMs: epochMsSchema,
+  }),
+  endpointOrigin: z.string().regex(/^https:\/\/\S+$/),
+  apiType: z.literal('openai-chat-completions'),
+  modelId: z.string().min(1).max(120),
+  expectedModelVersion: z.string().max(120).optional(),
+  allowedPurposes: z.array(z.literal('ocr_evaluate')).min(1).max(5),
+  allowedDataClassifications: z.array(z.enum(['normal', 'highly-confidential'])).min(1).max(5),
+  unverifiedFields: z.array(z.string().max(120)).max(50),
+  reviewDueAtMs: epochMsSchema,
+  evidenceRefs: z.array(z.strictObject({
+    id: z.string().min(1).max(80),
+    uri: z.string().regex(/^https:\/\/\S+$/),
+  })).min(1).max(20),
+  secretRef: z.string().regex(/^env:[A-Z][A-Z0-9_]*$/).optional(),
+})
+export type ProviderProfileBody = z.infer<typeof providerProfileBodySchema>
+
+export const createProviderProfileRevisionRequestSchema = z.strictObject({
+  body: providerProfileBodySchema,
+})
+export type CreateProviderProfileRevisionRequest = z.infer<typeof createProviderProfileRevisionRequestSchema>
+
+export const providerProfilePublicDtoSchema = z.object({
+  profileKey: z.string(),
+  revisionNo: z.number().int(),
+  contentSha256: sha256HexSchema,
+  route: z.enum(['gateway', 'direct']),
+  gatewayId: z.string().nullable(),
+  finalProviderId: z.string(),
+  modelId: z.string(),
+  reviewDueAtMs: epochMsSchema,
+})
+export type ProviderProfilePublicDto = z.infer<typeof providerProfilePublicDtoSchema>
+export const listProviderProfilesDtoSchema = z.object({ profiles: z.array(providerProfilePublicDtoSchema) })

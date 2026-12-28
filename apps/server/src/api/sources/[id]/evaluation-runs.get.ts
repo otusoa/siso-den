@@ -4,6 +4,7 @@ import { evaluationHistoryDtoSchema } from '@siso-den/shared'
 import { z } from 'zod'
 import { authorizeSourceReader, privateHeaders, revisionNumber, sourceNotFound } from '../../../auth/source-reader'
 import { sources } from '../../../db/schema'
+import { C2_RUN_KIND } from '../../../c2/constants'
 
 export default defineHandler(async (event) => {
   const reader = await authorizeSourceReader(event.req)
@@ -58,7 +59,7 @@ export default defineHandler(async (event) => {
         select provider, created_at, case when left(result, 1) = '{' then result::jsonb end as meta
         from siso.attempts where run_id = r.id order by seq desc limit 1
       ) attempt on true
-      where r.kind = 'ocr_evaluate' and r.source_id = ocr.source_id
+      where r.kind in ('ocr_evaluate', ${C2_RUN_KIND}) and r.source_id = ocr.source_id
         and r.input_version = ocr.input_version and r.original_file_id = ocr.original_file_id
         and lineage.value->>'ocrRunId' = ocr.id::text and lineage.value->>'altoArtifactId' = alto.id::text
         and (a.id is null or (
