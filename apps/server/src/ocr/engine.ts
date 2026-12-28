@@ -141,6 +141,7 @@ export async function executeOcr(
   workDir: string,
   config: OcrConfig,
   signal?: AbortSignal,
+  onProgress?: (processedPages: number, totalPages: number) => void | Promise<void>,
 ): Promise<OcrExecutionOutput> {
   const checkAborted = () => {
     if (signal?.aborted) throw new OcrProcessingError('interrupted', 'unknown')
@@ -172,6 +173,7 @@ export async function executeOcr(
     throw new OcrProcessingError('unsupported_original_type', 'failed')
   }
 
+  await onProgress?.(0, targetPages.length)
   const device = await resolveDevice(config, signal)
   const info = await getEngineInfo(config, signal)
   checkAborted()
@@ -253,6 +255,8 @@ export async function executeOcr(
         altoSha256: summary.sha256,
       })
     }
+    // バッチ内の全ページの生出力・ALTO検証が終わった時点の実ページ数を報告する
+    await onProgress?.(pages.length, targetPages.length)
   }
 
   return { device, info, pages }

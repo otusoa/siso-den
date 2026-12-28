@@ -9,7 +9,7 @@ Node.js 24.x、pnpm 12.29.0、Docker Composeを使用します。コマンドは
 3. `pnpm --filter @siso-den/server exec drizzle-kit migrate --config=drizzle.config.ts` をマイグレーション用接続で実行します。続けて同じDBに `c2-transfer.sql`、`permissions.sql` をこの順に適用します。どちらも `apps/server/src/db/` にあります。ホストの `psql` を使い、接続は環境またはサービス設定で指定し、ファイルごとに `psql -v ON_ERROR_STOP=1 -f <ファイル>` を実行します。Drizzle CLIには必要な接続設定をシェルから渡してください。
 4. ルートの `.env` に下表のWeb設定を記入し、`pnpm dev` を起動します。DB接続はアプリ用ロールに切り替えます。画面は `http://127.0.0.1:5173/`、ログインは `/login`、疎通確認は `/api/health` です。
 5. 原典・OCRを使う場合は、WebとWorkerの両方が読み書きできる原典保存先を用意します。NDLOCR-Lite 2.0.0・lxml・pypdfium2を含むPython環境を用意し、`pnpm xsd:fetch` で固定版ALTO 4.4・XLinkのXSDを取得します。
-6. 別ターミナルで `pnpm worker:ocr` を起動します。この起動名でOCR・評価・翻訳のTaskをまとめて登録します。
+6. 別ターミナルで `pnpm worker:ocr` を起動します。この起動名でOCR・評価・翻訳のTaskをまとめて登録します。スクリプトにはTypeScriptパラメータプロパティ読み込み用に `--experimental-transform-types` を付与しています。`.env` の `SISO_DATABASE_URL` が最小権限の `siso_app` しか指さず `SISO_WORKER_DATABASE_URL` を設定していない場合、Graphile本体の接続が `graphile_worker` スキーマの権限不足で起動できません。その場合は `SISO_WORKER_DATABASE_URL` に Graphile 実行権限を持つロール（例: ローカルの `siso_migrator`）を、`SISO_WORKER_TASK_DATABASE_URL` に `siso_app` の接続URLを設定し、Graphileスキーマと `register-ocr-job.sql` 等を事前適用済みのうえ `SISO_WORKER_APPLY_MIGRATIONS=false` で起動してください。なお `init.sql` で初期化した既存DBは `drizzle.__drizzle_migrations` が空なので `drizzle-kit migrate` で全マイグレーションを再適用しようとして失敗します。`0004` のような列追加のみの変更は、対象DDLを `siso` テーブル所有者で直接適用するか、マイグレーション履歴の整備を行ってください。
 
 ## Graphile Workerと既存DBの更新
 
@@ -43,6 +43,7 @@ docker run --rm --name siso-den-web --env-file <本番Web設定ファイル> -p 
 - 登録画面は同じ再試行キーで史料の二重作成を防ぎ、同じPDFの再送で重複を受け取った場合は詳細に進みます。再試行キーは画面を開いている間保持します。画面を閉じた後は史料一覧で登録結果を確認し、登録済みの史料には詳細画面の「原典PDFを追加」を使います。
 - DBロールバック時は公開済みファイルを照合して補償削除します。DBに再接続できず確定結果が不明な場合やプロセスが強制終了した場合は、原典の削除前に `siso.original_files` のUUIDとストレージを照合してください。稼働中のアップロードと取り違えないよう、照合は書き込みを止めた状態で行います。
 - 検証は空の専用PostgreSQLと合成PDFを使います。メジャーなブラウザのうち既定はEdgeです。`SISO_REGISTRATION_TEST_DB_URL` に `siso_registration_test` で始まる空のDBを指定し、`node --test apps/server/src/storage/source-registration.test.mjs` を実行します。
+- OCR実行状態の復元・二重Run防止・実ページ進捗・取消/失敗/結果不明の表示は、隔離DB・合成データ・実NDLOCR-Lite（CPU）・実ブラウザで `node --test apps/server/src/runs/ocr-lifecycle.test.mjs` によって検証します。`SISO_OCR_LIFECYCLE_TEST_DB_URL` に `siso_ocr_lifecycle_test` で始まるlocalhostの空DB（管理者権限の接続URL）を指定します。テスト内でマイグレーションと権限SQLを適用し、DBロール `siso_app` のパスワードがローカル検証値（`local-registration-app`）と一致する環境を前提とします。進捗の実績列（`progress_current`・`progress_total`）を既存DBへ追加するには `0004` のマイグレーションを適用してください。既存の `runs` テーブルへの列追加であり、`permissions.sql` の権限定義変更はありません。
 - Vite開発サーバー経由で `Content-Length` なしの上限超過ストリームを送ると、開発環境の中継プロキシで413ではなく500が断続的に返る問題がありました。原因・実測・セキュリティ影響は[原典PDFアップロードの413/500問題 原因調査記録](original-upload-413-investigation.md)を参照してください。このケースはVite開発プロキシを通さない直接起動の本番 `node-server` に対して検証します。`pnpm --filter @siso-den/web build` の後、`SISO_SIZE_LIMIT_TEST_DB_URL` に `siso_size_limit_test` で始まる空のDBを指定し、`node --test apps/server/src/storage/source-size-limit.test.mjs` を実行してください（このテストはソースコードのビルドを自動では行いません）。
 - 前段にCaddy（v2.11.9、`request_body.max_size` 未設定の標準 `reverse_proxy`）を置いた場合の実測では、`Content-Length` なしの超過ストリームに対し約半数が413ではなく502（約6秒待機、ログに `connection reset by peer`）となりました（`Content-Length` 付きの5回はすべて413で、DB登録は0件のまま）。Caddyを使う構成では、前段のサイズ上限設定（`max_size` 等。chunkedに対する拒否挙動は要別途検証）を本番適用前に確認してください。詳細は[原因調査記録](original-upload-413-investigation.md)を参照。
 

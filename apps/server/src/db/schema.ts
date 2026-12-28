@@ -79,6 +79,9 @@ export const runs = siso.table('runs', {
   pageFrom: integer('page_from'),
   pageTo: integer('page_to'),
   status: text().notNull().default('pending'),
+  // OCRの実処理済みページ数と対象ページ数（未計測のRunではNULL。進捗の推定値は入れない）
+  progressCurrent: integer('progress_current'),
+  progressTotal: integer('progress_total'),
   budgetId: uuid('budget_id').references(() => budgets.id, { onDelete: 'restrict' }),
   result: text(),
   createdBy: text('created_by').notNull().references(() => user.id),

@@ -13,6 +13,8 @@ export function toRunDto(row: RunRow): RunDto {
     pageFrom: row.pageFrom ?? null,
     pageTo: row.pageTo ?? null,
     status: row.status as RunDto['status'],
+    progressCurrent: row.progressCurrent ?? null,
+    progressTotal: row.progressTotal ?? null,
     createdBy: row.createdBy,
     createdAt: row.createdAt.toISOString(),
     finalizedAt: row.finalizedAt ? row.finalizedAt.toISOString() : null,

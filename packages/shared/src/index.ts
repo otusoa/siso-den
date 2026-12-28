@@ -91,6 +91,8 @@ export const runDtoSchema = z.object({
   pageFrom: z.number().int().nullable(),
   pageTo: z.number().int().nullable(),
   status: runStatusSchema,
+  progressCurrent: z.number().int().nullable().optional(),
+  progressTotal: z.number().int().nullable().optional(),
   createdBy: z.string(),
   createdAt: z.string(),
   finalizedAt: z.string().nullable(),
@@ -111,6 +113,17 @@ export const runDetailDtoSchema = runDtoSchema.extend({
   attempts: z.array(runAttemptDtoSchema),
 })
 export type RunDetailDto = z.infer<typeof runDetailDtoSchema>
+
+// 史料詳細のOCR実行状態復元用（GET /api/sources/:id/runs）。Runを正本とし、失敗コードは機械判読コードのみ返す。
+export const ocrRunSummaryDtoSchema = runDtoSchema.extend({
+  failureCode: z.string().nullable(),
+  attempts: z.array(runAttemptDtoSchema),
+  rawArtifactId: z.uuid().nullable(),
+  altoArtifactId: z.uuid().nullable(),
+  hasArtifacts: z.boolean(),
+})
+export type OcrRunSummaryDto = z.infer<typeof ocrRunSummaryDtoSchema>
+export const listOcrRunsDtoSchema = z.object({ runs: z.array(ocrRunSummaryDtoSchema) })
 
 export const artifactKindSchema = z.enum([
   'ocr_raw', 'ocr_alto', 'ocr_revised', 'ocr_confirmed', 'translation', 'terminology',

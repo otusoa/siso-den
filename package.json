@@ -16,7 +16,7 @@
     "test:dev": "node lib/smoke.mjs --dev",
     "test:prod": "node lib/smoke.mjs",
     "ocr": "node --env-file-if-exists=.env lib/ocr.mjs",
-    "worker:ocr": "node --env-file-if-exists=.env apps/server/src/worker/index.ts",
+    "worker:ocr": "node --experimental-transform-types --env-file-if-exists=.env apps/server/src/worker/index.ts",
     "xsd:fetch": "node scripts/fetch-alto-xsd.mjs",
     "context:validate": "node --experimental-strip-types scripts/context-resolver.ts validate",
     "context:task": "node --experimental-strip-types scripts/context-resolver.ts task",

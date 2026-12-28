@@ -270,6 +270,13 @@ export function createOcrTask(options: { pool: Pool, storageRoot: string, config
           workDir,
           config,
           signals,
+          async (processedPages, totalPages) => {
+            // 進捗の書き込み失敗で本実行を落とさない。cancelled になったRunの進捗は更新しない。
+            await pool.query(
+              "update siso.runs set progress_current = $2, progress_total = $3 where id = $1 and status = 'running'",
+              [runId, processedPages, totalPages],
+            ).catch(() => {})
+          },
         )
       } catch (error) {
         const currentStatus = await readRunStatus(pool, runId).catch(() => undefined)

@@ -2,9 +2,13 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { FetchError, ofetch } from 'ofetch'
-import { apiErrorSchema, listOriginalFilesDtoSchema, listSourcesDtoSchema, revisionDtoSchema, runDtoSchema } from '@siso-den/shared'
-import type { OriginalFileDto, RevisionDto, SourceDto } from '@siso-den/shared'
+import {
+  apiErrorSchema, listOcrRunsDtoSchema, listOriginalFilesDtoSchema, listSourcesDtoSchema,
+  revisionDtoSchema, runDetailDtoSchema, runDtoSchema,
+} from '@siso-den/shared'
+import type { OcrRunSummaryDto, OriginalFileDto, RevisionDto, SourceDto } from '@siso-den/shared'
 import SourceRegistration from '../components/SourceRegistration.vue'
+import { isOcrActive, ocrFailureMessage, ocrStatusLabel, selectOriginalRun } from '../utils/ocr-run-state'
 
 const route = useRoute()
 const router = useRouter()
@@ -32,8 +36,14 @@ const previewPage = ref(1)
 const requestedPage = ref(1)
 const previewFailed = ref(false)
 const ocrBusy = ref(false)
+const ocrCancelling = ref(false)
+const ocrConfirmNewRun = ref(false)
 const ocrMessage = ref('')
-const ocrQueued = ref(false)
+const ocrRuns = ref<OcrRunSummaryDto[]>([])
+const ocrStateMessage = ref('')
+const ocrReloadToken = ref(0)
+const selectedOcrRun = computed(() => selectOriginalRun(ocrRuns.value, original.value?.id, original.value?.version))
+const ocrActive = computed(() => Boolean(selectedOcrRun.value && isOcrActive(selectedOcrRun.value.status)))
 const bibliography = computed(() => [
   ['著者・編者', revision.value?.metadata.author],
   ['成立年代', revision.value?.metadata.period],
@@ -138,9 +148,97 @@ watch(originalId, () => {
   requestedPage.value = 1
   previewPage.value = 1
   ocrMessage.value = ''
-  ocrQueued.value = false
+  ocrConfirmNewRun.value = false
 })
+watch(() => selectedOcrRun.value?.id, () => { ocrConfirmNewRun.value = false })
 watch([originalId, previewPage], () => { previewFailed.value = false })
+
+// サーバーのRunを正本として状態を復元する。pending/running の間だけ既存のRun詳細APIを1.5秒間隔で取得し、
+// 終端状態・原典切替・画面離脱で停止する。状態はローカルの受付フラグでは保持しない。
+watch([() => selected.value?.id, originalId, ocrReloadToken], ([sourceId, fileId], _, onCleanup) => {
+  ocrRuns.value = []
+  ocrStateMessage.value = ''
+  if (!sourceId || !fileId) return
+  const targetVersion = original.value?.version
+  const request = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let stopped = false
+  onCleanup(() => { stopped = true; request.abort(); clearTimeout(timer) })
+
+  async function refreshList() {
+    const raw = await ofetch(`/api/sources/${sourceId}/runs`, { retry: 0, cache: 'no-store', signal: request.signal })
+    ocrRuns.value = listOcrRunsDtoSchema.parse(raw).runs
+  }
+
+  async function cycle() {
+    if (stopped || request.signal.aborted) return
+    const current = selectOriginalRun(ocrRuns.value, fileId, targetVersion)
+    if (!current || !isOcrActive(current.status)) return
+    try {
+      const detail = runDetailDtoSchema.parse(await ofetch(`/api/runs/${encodeURIComponent(current.id)}`, {
+        retry: 0, cache: 'no-store', signal: request.signal,
+      }))
+      if (stopped || request.signal.aborted) return
+      ocrStateMessage.value = ''
+      if (!isOcrActive(detail.status)) {
+        // 終端状態になったら成果物の対応と失敗コードを一覧から取り直してポーリングを止める
+        await refreshList()
+        return
+      }
+      ocrRuns.value = ocrRuns.value.map((item) => item.id === detail.id
+        ? {
+          ...item,
+          status: detail.status,
+          finalizedAt: detail.finalizedAt,
+          attempts: detail.attempts,
+          progressCurrent: detail.progressCurrent ?? item.progressCurrent ?? null,
+          progressTotal: detail.progressTotal ?? item.progressTotal ?? null,
+        } : item)
+    } catch (error) {
+      if (stopped || request.signal.aborted) return
+      if (error instanceof FetchError && error.status === 401) {
+        await redirectToLogin(route.fullPath)
+        return
+      }
+      if (error instanceof FetchError && (error.status === 403 || error.status === 404)) {
+        ocrStateMessage.value = '実行中のRunを閲覧できなくなりました。'
+        await refreshList().catch(() => {})
+        return
+      }
+      // 通信失敗を成功・失敗と誤認せず、現在の表示を保ったまま次の間隔で再取得する
+      ocrStateMessage.value = '実行状態の通信に失敗しました。再取得しています。'
+    }
+    if (!stopped && !request.signal.aborted) timer = setTimeout(() => { void cycle() }, 1500)
+  }
+
+  void (async () => {
+    try {
+      await refreshList()
+      ocrStateMessage.value = ''
+    } catch (error) {
+      if (stopped || request.signal.aborted) return
+      if (error instanceof FetchError && error.status === 401) {
+        await redirectToLogin(route.fullPath)
+        return
+      }
+      ocrStateMessage.value = 'OCRの実行状態を取得できませんでした。'
+      return
+    }
+    timer = setTimeout(() => { void cycle() }, 0)
+  })()
+}, { immediate: true })
+
+function rangeLabel(run: OcrRunSummaryDto) {
+  return run.pageFrom && run.pageTo ? `p.${run.pageFrom}–${run.pageTo}` : '全ページ'
+}
+
+function failureCodeOf(run: OcrRunSummaryDto) {
+  return run.failureCode ?? [...run.attempts].reverse().find((attempt) => attempt.result)?.result ?? null
+}
+
+function formatDateTime(iso: string) {
+  return new Date(iso).toLocaleString('ja-JP')
+}
 
 async function openSavedSource(source: SourceDto, savedVersion: number) {
   await router.replace({ path: '/sources', query: { id: source.id, version: savedVersion } })
@@ -149,7 +247,7 @@ async function openSavedSource(source: SourceDto, savedVersion: number) {
 
 async function requestOcr() {
   const file = original.value
-  if (!file || ocrBusy.value || ocrQueued.value) return
+  if (!file || ocrBusy.value || ocrActive.value) return
   ocrBusy.value = true
   ocrMessage.value = ''
   try {
@@ -158,15 +256,41 @@ async function requestOcr() {
       body: { kind: 'ocr', originalFileId: file.id, inputVersion: file.version },
     }))
     if (original.value?.id !== file.id) return
-    ocrQueued.value = true
-    ocrMessage.value = `OCRを受け付けました（${run.status === 'pending' ? '実行待ち' : run.status}）。結果ができたら確認・校訂画面で確認できます。`
+    ocrMessage.value = `OCRを受け付けました（${ocrStatusLabel(run.status)}）。結果ができたら確認・校訂画面で確認できます。`
+    // 新規作成でも既存Runの返却（200）でも、サーバーのRun一覧へ照合して表示とポーリングを再開する
+    ocrReloadToken.value++
   } catch (cause) {
     if (page.signal.aborted || original.value?.id !== file.id) return
+    if (cause instanceof FetchError && cause.status === 401) {
+      await redirectToLogin(route.fullPath)
+      return
+    }
     const body = cause instanceof FetchError && apiErrorSchema.safeParse(cause.data)
-    ocrMessage.value = body && body.success ? body.data.error.message : 'OCRの受付結果を確認できませんでした。'
-    if (!(cause instanceof FetchError) || !cause.status) ocrQueued.value = true
+    if (cause instanceof FetchError && cause.status && cause.status >= 400 && cause.status < 500) {
+      ocrMessage.value = body && body.success ? body.data.error.message : 'OCRの要求を受け付けられませんでした。'
+    } else {
+      // タイムアウト・通信断・5xxでは結果が不明。勝手に再送せず、サーバー上のRun一覧と照合する
+      ocrMessage.value = 'OCRの受付結果を確認できませんでした。自動で再送せず、サーバーの実行状態を照合します。'
+    }
+    ocrReloadToken.value++
   } finally {
     ocrBusy.value = false
+  }
+}
+
+async function cancelOcr() {
+  const run = selectedOcrRun.value
+  if (!run || !isOcrActive(run.status) || ocrCancelling.value) return
+  ocrCancelling.value = true
+  ocrMessage.value = ''
+  try {
+    await ofetch(`/api/runs/${encodeURIComponent(run.id)}/cancel`, { method: 'POST', retry: 0, signal: page.signal })
+    ocrMessage.value = 'Runの取消を受け付けました。状態を確認しています。'
+    ocrReloadToken.value++
+  } catch {
+    if (!page.signal.aborted) ocrMessage.value = '取消の受付を確認できませんでした。状態を再取得してください。'
+  } finally {
+    ocrCancelling.value = false
   }
 }
 
@@ -249,12 +373,66 @@ onBeforeUnmount(() => page.abort())
             :alt="`原典の ${previewPage} ページ`" class="max-w-full max-h-160 object-contain object-left" @error="previewFailed = true">
           <p v-else role="alert">原典ページを表示できませんでした。ページ番号を確認してください。</p>
           <p><a :href="`/api/sources/${selected.id}/originals/${original.id}`">原典をダウンロード</a></p>
-          <details v-if="canEditOcr && (original.mimeType === 'application/pdf' || original.mimeType.startsWith('image/'))">
-            <summary>OCR実行設定</summary>
-            <p>選択中の原典「{{ original.filename }}」の全ページをOCRします。</p>
-            <button type="button" :disabled="ocrBusy || ocrQueued" @click="requestOcr">OCRを実行</button>
+          <section v-if="canEditOcr && (original.mimeType === 'application/pdf' || original.mimeType.startsWith('image/'))"
+            class="ocr-panel grid gap-2" aria-label="OCR実行">
+            <h3>OCR実行設定</h3>
+            <p>対象: 原典「{{ original.filename }}」・第{{ original.version }}版・全ページ</p>
+            <template v-if="selectedOcrRun">
+              <p aria-live="polite">状態: <strong>{{ ocrStatusLabel(selectedOcrRun.status) }}</strong></p>
+              <p>Run ID: <code>{{ selectedOcrRun.id }}</code></p>
+              <p>実行対象範囲: 第{{ selectedOcrRun.inputVersion }}版・{{ rangeLabel(selectedOcrRun) }}（試行 {{ selectedOcrRun.attempts.length }}回）</p>
+              <p v-if="selectedOcrRun.finalizedAt">確定日時: {{ formatDateTime(selectedOcrRun.finalizedAt) }}</p>
+              <div v-if="isOcrActive(selectedOcrRun.status)" class="grid gap-1">
+                <template v-if="selectedOcrRun.progressTotal">
+                  <label :for="`ocr-progress-${selectedOcrRun.id}`">
+                    進捗: {{ selectedOcrRun.progressCurrent ?? 0 }} / {{ selectedOcrRun.progressTotal }} ページ
+                  </label>
+                  <progress
+                    :id="`ocr-progress-${selectedOcrRun.id}`"
+                    :value="selectedOcrRun.progressCurrent ?? 0"
+                    :max="selectedOcrRun.progressTotal"
+                    class="w-full max-w-md"
+                  />
+                </template>
+                <p>サーバーで実行を管理しています（完了したページ数の実績を1.5秒ごとに反映）。離れても実行は継続します。</p>
+              </div>
+              <template v-else-if="selectedOcrRun.status === 'succeeded'">
+                <p v-if="selectedOcrRun.hasArtifacts && selectedOcrRun.altoArtifactId">OCR成果物（生出力・ALTO）が保存されています。</p>
+                <p v-else>Runは成果確定済みですが、紐づく成果物を確認できていません。状態を再取得してください。</p>
+                <p v-if="selectedOcrRun.altoArtifactId">
+                  <RouterLink :to="{ path: '/ocr-review', query: { id: String(selected.id), artifact: selectedOcrRun.altoArtifactId } }">このRunのOCR結果を確認する</RouterLink>
+                </p>
+              </template>
+              <p v-else-if="selectedOcrRun.status === 'failed'" role="alert">
+                OCRが失敗しました。{{ ocrFailureMessage(failureCodeOf(selectedOcrRun)) }}過去のRunと成果物は保持されています。
+              </p>
+              <p v-else-if="selectedOcrRun.status === 'unknown'" role="alert">
+                実行の結果が不明です。サーバーのRunと保存済み成果物（下の「OCR結果の確認・校訂」から閲覧できます）の照合が必要です。自動での再送は行いません。
+              </p>
+              <p v-else-if="selectedOcrRun.status === 'cancelled'">利用者の操作により取消済みです。取消後の成果確定は行われません。</p>
+            </template>
+            <p v-else>選択中の原典・この版では、まだOCRは実行されていません。</p>
+            <div class="flex flex-wrap items-center gap-3">
+              <button v-if="!selectedOcrRun || isOcrActive(selectedOcrRun.status)"
+                type="button" :disabled="ocrBusy || isOcrActive(selectedOcrRun?.status ?? '')" @click="requestOcr">OCRを実行</button>
+              <button v-else
+                type="button" :disabled="ocrBusy || ocrActive" @click="ocrConfirmNewRun = true">OCRを再実行</button>
+              <button v-if="selectedOcrRun && isOcrActive(selectedOcrRun.status)"
+                type="button" :disabled="ocrCancelling" @click="cancelOcr">実行を取消</button>
+              <button type="button" @click="ocrReloadToken++">状態を再取得</button>
+            </div>
+            <div v-if="selectedOcrRun?.status === 'unknown' && ocrConfirmNewRun"
+              class="original-panel grid gap-2" role="group" aria-label="結果不明時の再実行確認">
+              <p>結果不明のRunとは別に、新しいRunを作成して再実行します。直前のRunの状態と保存済み成果物を確認したうえで実行してください（自動では実行されません）。</p>
+              <div class="flex flex-wrap gap-2">
+                <button type="button" :disabled="ocrBusy || ocrActive"
+                  @click="ocrConfirmNewRun = false; requestOcr()">確認して新しいRunを実行</button>
+                <button type="button" @click="ocrConfirmNewRun = false">やめる</button>
+              </div>
+            </div>
             <p v-if="ocrMessage" role="status">{{ ocrMessage }}</p>
-          </details>
+            <p v-if="ocrStateMessage" role="alert">{{ ocrStateMessage }}（「状態を再取得」で再確認できます）</p>
+          </section>
         </section>
         <p v-if="canEditOcr" class="ocr-entry">
           <RouterLink :to="{ path: '/ocr-review', query: { id: selected.id } }">OCR結果の確認・校訂</RouterLink>

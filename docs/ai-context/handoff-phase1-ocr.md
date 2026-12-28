@@ -2,6 +2,19 @@
 
 ## 現在の再開地点
 
+### 最新の作業引き継ぎ（2026-12-29・OCR実行ライフサイクルと状態復元）
+
+`feat/ocr-ui`（基点HEAD `33e7bfb`）で、OCR実行状態のサーバー復元・二重Run防止・実ページ進捗表示を実装した。**すべて未コミット・未push**（コミット禁止指示のため）。設計の状態遷移・権限・Artifact不変性は変更していない。
+
+- 実装の詳細・API/DTO・DB差分・検証済みと未完了の正確な区分は **[docs/ocr-run-lifecycle.md](../ocr-run-lifecycle.md)** を参照すること。
+- 要点: `GET /api/sources/:id/runs` 追加／`POST` の同一原典・版・ページ範囲アドバイザリロックによるアクティブRunの200返却／`runs` への `progress_current`・`progress_total` 追加（`0004` マイグレーション）／`sources.vue` の `ocrQueued` 廃止と1.5秒ポーリング／`unknown` は自動再送なしの2段階確認による再実行ボタン／実処理ページ数によるプログレス表示。
+- 型検査・Webビルド・単体回帰19件・既存回帰（`source-registration.test.mjs` 1件、`product.test.ts` 13件合格2スキップ）は最終コードで合格済み。新規の全項目ライフサイクルE2E（`apps/server/src/runs/ocr-lifecycle.test.mjs`）は**途中までの各項目は個別に通過しているが、最新版の完走合格はまだ無い**（利用者の区切り指示で最後の実行を停止した）。次回は並行ビルド・ソース編集をせずに最後まで完走させること。
+- 手元の開発DB（`127.0.0.1:55433/siso`）には `init.sql` 初期化でマイグレーション履歴が空のため `0004` の `ADD COLUMN` 文だけを直接適用済み。手元用のOCR Workerはロール分離（Graphile=`siso_migrator`、業務SQL=`siso_app`、`SISO_WORKER_APPLY_MIGRATIONS=false`）と `--experimental-transform-types` でバックグラウンド起動中（終了させる場合は当該 `node` プロセスを停止）。
+
+以下の古い記述は当時のスナップショットであり、現在地の判断には使わないこと。
+
+## 以前の再開地点（当時の記録）
+
 当面は[Track A](../roadmap-development.md)のOCR品質評価を優先する。[OCR-QA-10](../ocr-qa-10.md)の合成標本によるA/B比較は完了した。設計正本は[Outlineのロードマップ](https://outline-wiki.pitamai.com/doc/1ai20261227-yS95lsx0ft)、既存INTグループの証拠と残条件は[PoC進捗の照合](../poc-progress-reconciliation.md)。
 
 ### OCR評価・人間校訂統合 Phase 4

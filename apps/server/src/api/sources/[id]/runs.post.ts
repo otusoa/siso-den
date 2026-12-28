@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { defineHandler } from 'nitro'
 import { apiErrorSchema, createOcrRunRequestSchema, type RunDto } from '@siso-den/shared'
 import { canRequestOcr, getAuth, mayRead } from '../../../auth/auth'
@@ -73,18 +73,44 @@ export default defineHandler(async (event) => {
     if (request.pageTo > pageCount) return error('INVALID_PAGE_RANGE', 'ページ範囲が原典の範囲外です', 400)
   }
 
-  let created: typeof runs.$inferSelect
+  const pageFrom = request.pageFrom ?? null
+  const pageTo = request.pageTo ?? null
+  const progressTotal = isPdf
+    ? (pageFrom !== null && pageTo !== null ? pageTo - pageFrom + 1 : pageCount)
+    : 1
+  // 同一原典・同一入力版・同一ページ範囲の実行条件をサーバー側で直列化するキー
+  const lockKey = `ocr-run:${sourceId}:${original.id}:${request.inputVersion}:${pageFrom ?? 'all'}:${pageTo ?? 'all'}`
+  const activeConditions = [
+    eq(runs.kind, 'ocr'),
+    eq(runs.sourceId, sourceId),
+    eq(runs.originalFileId, original.id),
+    eq(runs.inputVersion, request.inputVersion),
+    pageFrom === null ? isNull(runs.pageFrom) : eq(runs.pageFrom, pageFrom),
+    pageTo === null ? isNull(runs.pageTo) : eq(runs.pageTo, pageTo),
+    inArray(runs.status, ['pending', 'running']),
+  ]
+
+  let outcome: { run: typeof runs.$inferSelect, deduplicated: boolean }
   try {
     // Run 作成と Job 登録（SECURITY DEFINER 関数経由）を同一トランザクションで実行（INT-T03実績）
-    created = await db.transaction(async (tx) => {
+    outcome = await db.transaction(async (tx) => {
+      // 同時POST・別タブ・再読み込み後の再送をトランザクションアドバイザリロックで直列化し、二重Runを防ぐ。
+      // 終端（succeeded/failed/unknown/cancelled）は activeConditions に含めないため、正当な再実行は妨げない。
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`)
+      const [existing] = await tx.select().from(runs).where(and(...activeConditions))
+        .orderBy(desc(runs.createdAt)).limit(1)
+      if (existing) return { run: existing, deduplicated: true }
+
       const [run] = await tx.insert(runs).values({
         kind: 'ocr',
         sourceId,
         inputVersion: request.inputVersion,
         originalFileId: original.id,
-        pageFrom: request.pageFrom ?? null,
-        pageTo: request.pageTo ?? null,
+        pageFrom,
+        pageTo,
         status: 'pending',
+        progressCurrent: 0,
+        progressTotal,
         createdBy: actor.id,
       }).returning()
       const result = await tx.execute<{ id: string | number | null }>(
@@ -92,13 +118,13 @@ export default defineHandler(async (event) => {
       )
       const jobId = result.rows[0]?.id
       if (jobId === null || jobId === undefined) throw new Error('Job registration returned no id')
-      return run
+      return { run, deduplicated: false }
     })
   } catch (cause) {
     console.error('OCR Run の登録に失敗しました', cause instanceof Error ? cause.name : 'unknown')
     return error('RUN_REGISTRATION_FAILED', 'OCR Run を登録できませんでした', 503)
   }
 
-  const dto: RunDto = toRunDto(created)
-  return jsonResponse(dto, 201)
+  const dto: RunDto = toRunDto(outcome.run)
+  return jsonResponse(dto, outcome.deduplicated ? 200 : 201)
 })

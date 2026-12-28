@@ -34,8 +34,11 @@ Node.js 24.x と pnpm 12.29.0 を使用します。リポジトリ直下で `pnp
 詳細設計（`docs/design/vertical-slice-detailed-design.md` §3.4・§4）に基づき、OCRの手動Run作成・取得・取消APIと Graphile Worker の `ocr:run` Task を実装しています。外部AI送信や課金は行わず、原典はローカルのNDLOCR-Liteだけに入力します。
 
 - API
-  - `POST /api/sources/:id/runs`: `{ kind: "ocr", inputVersion, originalFileId, pageFrom?, pageTo? }`（researcher/owner かつ当該史料を閲覧可能）。`pageFrom`/`pageTo` はPDFで両方セットで指定し、省略時は全ページ、画像では省略または `1` を指定します。Run作成とJob登録は同一トランザクションで、`siso.register_ocr_job`（SECURITY DEFINER）経由でのみ `add_job` を呼びます。
-  - `GET /api/runs/:id`: Runと試行（attempts）の要約を返します。
+  - `POST /api/sources/:id/runs`: `{ kind: "ocr", inputVersion, originalFileId, pageFrom?, pageTo? }`（researcher/owner かつ当該史料を閲覧可能）。`pageFrom`/`pageTo` はPDFで両方セットで指定し、省略時は全ページ、画像では省略または `1` を指定します。Run作成とJob登録は同一トランザクションで、`siso.register_ocr_job`（SECURITY DEFINER）経由でのみ `add_job` を呼びます。同じ原典・入力版・ページ範囲の `pending`/`running` Run が既に存在する場合は、トランザクションアドバイザリロックの下で既存RunをHTTP 200で返し、二重Run・二重Jobを作りません（新規作成時は201。`succeeded`/`failed`/`cancelled` などの終端後の再実行は別Runとして受け付けます）。
+  - `GET /api/sources/:id/runs?originalFileId=&version=`: 史料のOCR Run一覧（Runを正本とし、attempts要約・安全な失敗理由コード `failureCode`・紐づく `ocr_raw`/`ocr_alto` のID・`hasArtifacts` を返す。閲覧認可付き）。史料詳細画面の状態復元に使用します。
+  - `GET /api/runs/:id`: Runと試行（attempts）の要約を返します。画面は `pending`/`running` の間だけ1.5秒間隔でこのAPIを取得し、終端・原典切替・画面離脱で停止します。
+  - OCR進捗: `siso.runs.progress_current` / `progress_total`（マイグレーション `0004`、NULL許可）に、対象ページ数とバッチ内の検証完了ページ数を記録します。`runDto` では `progressCurrent` / `progressTotal` として返し、画面の進捗表示（`N / 全ページ ページ` のプログレス表示）はこの実績値のみを使います。
+  - 結果不明（`unknown`）: 自動での再送や状態照合なしの新規Run作成は行いません。画面には再実行ボタンを表示しますが、1回目の押下では確認案内を出すだけで、利用者が既存Runと保存済み成果物を確認し「確認して新しいRunを実行」を押した場合にだけ別の新規Runを作成します（過去のRun・成果物は保持）。
   - `POST /api/runs/:id/cancel`: Run作成者本人またはowner（かつ閲覧可能）が取消できます。`pending`/`running` のみ `cancelled` になり、既に `cancelled` なら冪等、他の終端状態なら409です。
   - `GET /api/sources/:id/artifacts?version=&kind=`: OCR成果を閲覧権限の範囲で返します。正式採用は下記「機能5」を参照してください。
 - Python、XSD、DBの準備とWorkerの起動・環境変数は運用ガイドに記載しています。[開発・運用ガイド](docs/operations.md)
