@@ -1,0 +1,195 @@
+{
+  "stage": "S3",
+  "recordedAt": "2026-12-28T08:26:38.546Z",
+  "gitHead": "def9a4796d13c6433c5cc3964fce810b65c3895b",
+  "stagePoC": "PoC-B",
+  "fixtureIds": [
+    "synthetic:profile-rev1-id:e1bf5863-dab9-4945-8443-0172f3c3e588",
+    "synthetic:source:13"
+  ],
+  "commands": [
+    "docker compose exec -T worker node --experimental-strip-types .../stages/s3.mjs"
+  ],
+  "suite": {
+    "suite": "S3",
+    "total": 7,
+    "passed": 7,
+    "failed": 0,
+    "status": "pass",
+    "results": [
+      {
+        "name": "C2-PoC-09：Rights/Provider Profile登録はownerのみ可能でresearcherは拒否される",
+        "status": "pass",
+        "ms": 3,
+        "detail": {
+          "researcherInsertAllowed": false,
+          "code": "OWNER_ONLY_OPERATION"
+        }
+      },
+      {
+        "name": "Profile Rev.1はGateway＋最終Provider双方が適格でallow、content digestはjsonb往復でも一致",
+        "status": "pass",
+        "ms": 2,
+        "detail": {
+          "decision": {
+            "allowed": true,
+            "policyVersion": "c2-profile-v1",
+            "profileRevisionId": "e1bf5863-dab9-4945-8443-0172f3c3e588",
+            "profileRevisionNo": 1,
+            "contentSha256": "de169eeafb0fc2ff43f153f0d96a91ceead83ba0a0ee19ff70ee3f4b4d30118c",
+            "reasons": [],
+            "outcomeKind": "allow"
+          },
+          "dto": {
+            "profileKey": "profile-kimi-via-opencode-32585efb",
+            "revisionNo": 1,
+            "contentSha256": "de169eeafb0fc2ff43f153f0d96a91ceead83ba0a0ee19ff70ee3f4b4d30118c",
+            "route": "gateway",
+            "gatewayId": "opencode-gateway",
+            "finalProviderId": "moonshot-ai",
+            "modelId": "c2-model-a",
+            "reviewDueAtMs": 9000000
+          },
+          "digestStable": true
+        }
+      },
+      {
+        "name": "Gatewayのみ確認・最終Provider不明／最終Providerの契約条件unknownはdeny",
+        "status": "pass",
+        "ms": 28,
+        "detail": {
+          "gatewayOnlyAllowed": false,
+          "unknownRetentionAllowed": false,
+          "knownNameWithUnknownTermsAllowed": false
+        }
+      },
+      {
+        "name": "endpoint/model/region不一致、retention/training/ZDR unknown・未対応・未enabledはdeny",
+        "status": "pass",
+        "ms": 17,
+        "detail": {
+          "rejectedCount": 10,
+          "results": [
+            {
+              "name": "endpoint origin不一致",
+              "outcomeKind": "deny",
+              "reasons": [
+                "ENDPOINT_ORIGIN_MISMATCH",
+                "GATEWAY_ENDPOINT_ORIGIN_MISMATCH"
+              ]
+            },
+            {
+              "name": "model不一致",
+              "outcomeKind": "deny",
+              "reasons": [
+                "MODEL_ID_MISMATCH"
+              ]
+            },
+            {
+              "name": "region不一致",
+              "outcomeKind": "deny",
+              "reasons": [
+                "FINAL_PROVIDER_REGION_MISMATCH"
+              ]
+            },
+            {
+              "name": "retention unknown",
+              "outcomeKind": "unknown",
+              "reasons": [
+                "GATEWAY_RETENTION_UNKNOWN",
+                "UNVERIFIED_FIELDS_PRESENT"
+              ]
+            },
+            {
+              "name": "training may-be-used",
+              "outcomeKind": "deny",
+              "reasons": [
+                "FINAL_PROVIDER_TRAINING_NOT_ALLOWED"
+              ]
+            },
+            {
+              "name": "ZDR対応だが未有効化",
+              "outcomeKind": "deny",
+              "reasons": [
+                "FINAL_PROVIDER_ZDR_NOT_ENABLED"
+              ]
+            },
+            {
+              "name": "ZDR条件unknown（zdrEnabled欠損）",
+              "outcomeKind": "deny",
+              "reasons": [
+                "GATEWAY_ZDR_NOT_ENABLED"
+              ]
+            },
+            {
+              "name": "unverifiedFields残存",
+              "outcomeKind": "unknown",
+              "reasons": [
+                "UNVERIFIED_FIELDS_PRESENT"
+              ]
+            },
+            {
+              "name": "確認根拠URI欠損",
+              "outcomeKind": "deny",
+              "reasons": [
+                "FINAL_PROVIDER_EVIDENCE_URI_MISSING"
+              ]
+            },
+            {
+              "name": "reviewDueAt超過（Gateway側）",
+              "outcomeKind": "expired",
+              "reasons": [
+                "GATEWAY_EXPIRED"
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "name": "Profile Rev.1とRev.2：旧RunはRev.1・新RunはRev.2を参照し、不変版の内容hashも安定",
+        "status": "pass",
+        "ms": 38,
+        "detail": {
+          "pastRunRevisionNo": 1,
+          "newRunResolvedRevisionNo": 2,
+          "oldContentUnchanged": true
+        }
+      },
+      {
+        "name": "実Adapter経由のmodel mismatch：Adapterは要求modelを返すため応答json.model照合が必要。実費は記録・成果は確定せず自動切替0",
+        "status": "pass",
+        "ms": 287,
+        "detail": {
+          "adapterReturnedModel": "c2-model-a",
+          "wireResponseModel": "c2-model-OTHER-UPSTREAM",
+          "modelMismatchDetectedByProfileCheck": "RESPONSE_MODEL_MISMATCH",
+          "chargedCentsRecorded": 1,
+          "costUsd": 0.0023,
+          "artifactsConfirmed": 0,
+          "stubCallsForAttempt": 1
+        }
+      },
+      {
+        "name": "Secret scan：Profile・公開DTO・DB保存行・stub永続ログにAPIキー/Bearer値が0件",
+        "status": "pass",
+        "ms": 24,
+        "detail": {
+          "scannedTargets": [
+            "profile_body",
+            "db_rows_jsonb",
+            "public_dto",
+            "stub_persistent_ledger"
+          ],
+          "secretValueMatches": 0
+        }
+      }
+    ]
+  },
+  "keyFindings": [
+    "既存createOpenAICompatibleAdapterの戻り値modelIdは要求値(settings.modelId)であり、応答JSONのmodelは見ていないことを実通信 stub で実証した。C2ではSDK/HTTP応答のmodelとProfile期待modelの照合を追加する必要がある",
+    "ProfileのJSONBをPostgreSQLへ保存・読戻ししても canonicalDigest が一致することを確認（jsonb::textをhash対象にしない方針と整合）",
+    "secretRefは環境変数名の文字列のみを保持し、Profile/DTO/DB/stub永続ログへ秘密値が出ないことをスキャンした"
+  ],
+  "verdict": "pass",
+  "proceedToNextStage": true
+}

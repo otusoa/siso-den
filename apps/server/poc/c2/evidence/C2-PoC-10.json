@@ -1,0 +1,83 @@
+{
+  "stage": "C2-PoC-10",
+  "decision": "A案：Vitest中心の段階的統合（本題PoCとは分けて簡潔検証）",
+  "verdict": "pass",
+  "compatibility": {
+    "vitest": "5.1.2",
+    "vite": "8.4.5",
+    "node": "v24.24.0",
+    "vitestPeerVite": "^6.4.0 || ^7.0.0 || ^8.0.0",
+    "vitestEnginesNode": "^22.12.0 || ^24.0.0 || >=26.0.0",
+    "officialDocsUrl": "https://vitest.dev/guide/ (v5.1.2: Vite >=6.4.0, Node >=22.12.0)",
+    "installedViteRepoVersion": "8.4.5",
+    "typescriptVersionInRepo": "5.9.x (独立したtsc検査工程として維持)",
+    "compatible": true
+  },
+  "installIsolation": {
+    "method": "gitignore済み .data/c2-poc-vitest-win と .data/c2-poc-vitest-linux に vitest@5.1.2 / vite@8.4.5 を固定インストールし、Linux側は @rolldown/binding-linux-x64-gnu@1.5.1 を明示追加してコンテナへ/vitestとしてread-onlyマウント。PoCコンテナのegressはinternal:trueのまま。",
+    "productManifestAndLockHashesUnchanged": true,
+    "productScriptsChanged": false
+  },
+  "containerResults": {
+    "verdict": "pass",
+    "checks": {
+      "unitPass": true,
+      "integrationPassAndCleanedUp": true,
+      "failureStillRunsAfterAllCleanup": true,
+      "failureDiffDiagnosticPresent": true,
+      "parallelFasterThanSerial": true,
+      "migratedVitestPass": true
+    },
+    "timingsMs": {
+      "nodeTest3Runs": [
+        2070,
+        2585,
+        2582
+      ],
+      "nodeTestMean": 2412,
+      "vitestMigrated3Runs": [
+        5927,
+        5735,
+        5535
+      ],
+      "vitestMigratedMean": 5732,
+      "parallelProbeWall": 4143,
+      "serialProbeWall": 6970,
+      "unitWall": 27649,
+      "integrationWall": 42146
+    },
+    "diagnosticSample": "    },\n-   \"reasonCode\": \"UNSATISFIED_CONDITION\",\n+   \"reasonCode\": \"TRANSFER_PROHIBITED\",\n  }\n ❯ tests-vitest/diagnostics/fail-probe.test.mjs:5:77\n      3| // 診断性測定専用の意図的失敗テスト（通常suiteのinclude対象外。別コマンドで明示実行して終了コード1とdiff表示を記録する）\n      4| it('diagnostic probe: 意図的な値の相違で差分表示を出す', () => {\n      5|   expect({ reasonCode: 'TRANSFER_PROHIBITED', nested: { allowed: false…\n       |                                                                             ^\n      6| })\n      7|\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯"
+  },
+  "hostTimingsMs": {
+    "nodeTest3Runs": [
+      968,
+      1003,
+      863
+    ],
+    "nodeTestMean": 945,
+    "vitestMigrated3Runs": [
+      3112,
+      3135,
+      3019
+    ],
+    "vitestMigratedMean": 3089
+  },
+  "interpretation": "コンテナ内ではnode:test平均約2.4秒、Vitest平均約5.9秒とVitestが重い（fork worker起動＋Windows bind mount越しのモジュール解決が支配的で、テスト本体はms級）。ホストネイティブでもvitestの起動・transformコストにより小規模4件では一律高速化は確認できないため「Vitestだから速い」とは主張しない（詳細な数値は上記実測どおり）。",
+  "findings": [
+    "Vitest 5ではdescribe.sequential APIは存在せず、既定のdescribeが逐次実行であることを実測で確認",
+    "テスト失敗時にもafterAll cleanupが実行されることを実DBで確認（exitCodeは1で正常に失敗扱い）",
+    "ファイル並列は非同期処理に対し効果あり（待機プローブで並列約4.4秒・直列約6.5秒、初回起動コスト込みの壁時計）",
+    "Playwright CoreはブラウザE2E用に別コマンド・別系統で共存可能"
+  ],
+  "proposedCommandTaxonomyForApprovalOnly": {
+    "note": "scripts変更は提案のみ・未適用",
+    "unit": "vitest run（高速純粋Unit）",
+    "test_unit": "vitest run --project unit 相当",
+    "test_integration": "vitest run --project integration（専用DB・直列フラグ対応）",
+    "test_e2e": "既存Playwright E2Eコマンド維持",
+    "test_security": "egress・Guarded Fetch・AST依存境界検査（独立工程）",
+    "test_all": "上記の順次実行"
+  },
+  "playwrightCoreCoexistence": true,
+  "vitestVersionNotYetFixedForProduction": "5.1.2を互換性検証に使用したが、製品導入バージョン・配置・scripts反映はS9以降のユーザー承認事項"
+}

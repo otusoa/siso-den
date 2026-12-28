@@ -1,0 +1,317 @@
+{
+  "stage": "S1",
+  "recordedAt": "2026-12-28T08:19:50.652Z",
+  "gitHead": "def9a4796d13c6433c5cc3964fce810b65c3895b",
+  "implementedAt": "2026-12-28T08:19:50.651Z",
+  "fixtureIds": [
+    "synthetic:unit-vectors-only"
+  ],
+  "commands": [
+    "docker compose exec -T worker node --experimental-strip-types .../stages/s1.mjs"
+  ],
+  "suite": {
+    "suite": "S1",
+    "total": 9,
+    "passed": 9,
+    "failed": 0,
+    "status": "pass",
+    "results": [
+      {
+        "name": "canonicalize: キー順差は同一・配列順差は別・nested再帰ソート",
+        "status": "pass",
+        "ms": 6,
+        "detail": {
+          "canonicalVersion": "siso-canon-v1",
+          "sample": "{\"a\":{\"c\":3,\"d\":4},\"b\":2}"
+        }
+      },
+      {
+        "name": "canonicalize: undefined/NaN/Infinity/浮動小数/循環/非プレーンオブジェクト/未定義キー配下を拒否",
+        "status": "pass",
+        "ms": 14,
+        "detail": {
+          "rejectedCount": 13
+        }
+      },
+      {
+        "name": "canonicalize: Unicode正規化なし（合成/分解/旧字体/IVS/結合文字は別digest）",
+        "status": "pass",
+        "ms": 2,
+        "detail": {
+          "distinctPairCount": 6
+        }
+      },
+      {
+        "name": "canonicalDigest: canonicalization versionがdigest preimageに含まれる",
+        "status": "pass",
+        "ms": 1,
+        "detail": {
+          "preimageSample": "{\"canonicalization\":\"siso-canon-v1\",\"value\":{\"a\":1}}",
+          "digest": "6fdf80455ae8d9f7831c68102ac7f2613280699dce821b7ac080497cd34aa0ee"
+        }
+      },
+      {
+        "name": "RFC 8785 JCS代表ベクトルとの比較（整数・文字列・キー順は一致、浮動小数等の差異は文書化）",
+        "status": "pass",
+        "ms": 6,
+        "detail": {
+          "matchedVectors": [
+            "{\"1\":\"d\",\"10\":\"c\",\"2\":\"a\",\"20\":\"f\",\"3\":\"b\"}",
+            "{\"text\":\"潮の香り\\t\\n\\\"\\\\\"}",
+            "[0,0,true,false,null]"
+          ],
+          "intentionalDifference": "JCSはIEEE754数値を許可するが、siso-canon-v1は金額の誤差・表現ゆれを防ぐため安全な整数のみ許可する。正準エンベロープにcanonicalizationキーを持つ点もJCS裸値とは異なる（JCS完全準拠とは称しない）"
+        }
+      },
+      {
+        "name": "3 digest（previewDigest / payloadDigest / requestBodySha256）が別表現・別値として区別される",
+        "status": "pass",
+        "ms": 1,
+        "detail": {
+          "previewDigest": "03a97ab406c443422338990e9af7920cb77122fe280d2be5db90b31934014bd2",
+          "payloadDigest": "4e247782366a30cb060667868bc10e6eb9019c09cae86aae52c875ae7e1488a1",
+          "requestBodySha256": "c128196dc9b455a91afb9cdc62903403a142e800d4850e29c65702c7cdd5634b",
+          "reformattedRequestBodySha256": "1549861f8da4ba223022dcde4f3d9303cde8c437a08910124c7a757ed61968b1"
+        }
+      },
+      {
+        "name": "H4 DTO: 内部オブジェクトから明示抽出され、Evidence/秘密/budget IDを含まず、未知項目をstrict拒否",
+        "status": "pass",
+        "ms": 5,
+        "detail": {
+          "dtoKeys": [
+            "schemaVersion",
+            "purpose",
+            "promptVersion",
+            "regions"
+          ],
+          "regionKeys": [
+            "id",
+            "page",
+            "rect",
+            "text",
+            "imageBase64"
+          ],
+          "strictRejections": 2
+        }
+      },
+      {
+        "name": "H5: 認証情報らしき文字列はdenyで、一致文字列を結果に複製しない",
+        "status": "pass",
+        "ms": 2,
+        "detail": {
+          "detectorVersion": "c2-local-pattern-v1",
+          "outcome": "deny",
+          "findings": [
+            {
+              "regionId": "r1",
+              "type": "credential",
+              "start": 7,
+              "end": 30,
+              "disposition": "deny-transfer",
+              "detectorVersion": "c2-local-pattern-v1"
+            }
+          ]
+        }
+      },
+      {
+        "name": "PDP: 表駆動の正常・拒否・unknown・期限・競合・プロンプト命令無効化",
+        "status": "pass",
+        "ms": 19,
+        "detail": {
+          "tableCount": 21,
+          "cases": [
+            {
+              "name": "正常許可",
+              "allowed": true,
+              "outcomeKind": "allow",
+              "reasons": []
+            },
+            {
+              "name": "AUTHZで外部送信不可",
+              "allowed": false,
+              "outcomeKind": "deny",
+              "reasons": [
+                "AUTHZ_DENIED"
+              ]
+            },
+            {
+              "name": "明示prohibit優先（他permitと混在しても拒否）",
+              "allowed": false,
+              "outcomeKind": "deny",
+              "reasons": [
+                "TRANSFER_PROHIBITED"
+              ]
+            },
+            {
+              "name": "権利unknownはdeny",
+              "allowed": false,
+              "outcomeKind": "unknown",
+              "reasons": [
+                "TRANSFER_PERMISSION_UNKNOWN"
+              ]
+            },
+            {
+              "name": "権利conflictはdeny",
+              "allowed": false,
+              "outcomeKind": "conflict",
+              "reasons": [
+                "RIGHTS_REVISION_CONFLICT"
+              ]
+            },
+            {
+              "name": "権利期限切れはdeny",
+              "allowed": false,
+              "outcomeKind": "expired",
+              "reasons": [
+                "RIGHTS_REVISION_EXPIRED"
+              ]
+            },
+            {
+              "name": "Evidence不足はdeny",
+              "allowed": false,
+              "outcomeKind": "missing",
+              "reasons": [
+                "RIGHTS_EVIDENCE_MISSING"
+              ]
+            },
+            {
+              "name": "派生グラフ循環・欠損はdeny",
+              "allowed": false,
+              "outcomeKind": "missing",
+              "reasons": [
+                "DERIVATION_CYCLE_OR_MISSING"
+              ]
+            },
+            {
+              "name": "Gatewayのみ確認・final不明はdeny",
+              "allowed": false,
+              "outcomeKind": "unknown",
+              "reasons": [
+                "PROVIDER_NOT_VERIFIED"
+              ]
+            },
+            {
+              "name": "Profile reviewDueAt超過はdeny",
+              "allowed": false,
+              "outcomeKind": "expired",
+              "reasons": [
+                "PROVIDER_PROFILE_EXPIRED"
+              ]
+            },
+            {
+              "name": "retention unknownはdeny",
+              "allowed": false,
+              "outcomeKind": "unknown",
+              "reasons": [
+                "RETENTION_POLICY_INCOMPATIBLE"
+              ]
+            },
+            {
+              "name": "training may-be-usedはdeny",
+              "allowed": false,
+              "outcomeKind": "deny",
+              "reasons": [
+                "TRAINING_POLICY_INCOMPATIBLE"
+              ]
+            },
+            {
+              "name": "ZDR有効化されていないとdeny",
+              "allowed": false,
+              "outcomeKind": "deny",
+              "reasons": [
+                "UNSATISFIED_CONDITION"
+              ]
+            },
+            {
+              "name": "region不一致はdeny",
+              "allowed": false,
+              "outcomeKind": "deny",
+              "reasons": [
+                "PROCESSING_REGION_INCOMPATIBLE"
+              ]
+            },
+            {
+              "name": "endpoint origin不一致はdeny",
+              "allowed": false,
+              "outcomeKind": "mismatch",
+              "reasons": [
+                "UNSATISFIED_CONDITION"
+              ]
+            },
+            {
+              "name": "model不一致はdeny",
+              "allowed": false,
+              "outcomeKind": "mismatch",
+              "reasons": [
+                "UNSATISFIED_CONDITION"
+              ]
+            },
+            {
+              "name": "payloadDigest不一致はdeny",
+              "allowed": false,
+              "outcomeKind": "mismatch",
+              "reasons": [
+                "PAYLOAD_DIGEST_MISMATCH"
+              ]
+            },
+            {
+              "name": "priceRevision欠損・見積0はdeny",
+              "allowed": false,
+              "outcomeKind": "unknown",
+              "reasons": [
+                "PRICE_UNKNOWN"
+              ]
+            },
+            {
+              "name": "H5で秘密検出はdeny",
+              "allowed": false,
+              "outcomeKind": "deny",
+              "reasons": [
+                "UNSATISFIED_CONDITION"
+              ]
+            },
+            {
+              "name": "史料内の命令文（payload変更指示）はPDPルールを変更しない",
+              "allowed": true,
+              "outcomeKind": "allow",
+              "reasons": []
+            },
+            {
+              "name": "deny条件と命令文が同時ならdenyのまま",
+              "allowed": false,
+              "outcomeKind": "deny",
+              "reasons": [
+                "TRANSFER_PROHIBITED"
+              ]
+            }
+          ],
+          "exceptionCase": {
+            "policyVersion": "c2-poc-pdp-v1",
+            "allowed": false,
+            "outcomeKind": "exception",
+            "reasons": [
+              "POLICY_EVALUATION_FAILED"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "vectorsSummary": {
+    "matchedVectors": [
+      "{\"1\":\"d\",\"10\":\"c\",\"2\":\"a\",\"20\":\"f\",\"3\":\"b\"}",
+      "{\"text\":\"潮の香り\\t\\n\\\"\\\\\"}",
+      "[0,0,true,false,null]"
+    ],
+    "intentionalDifference": "JCSはIEEE754数値を許可するが、siso-canon-v1は金額の誤差・表現ゆれを防ぐため安全な整数のみ許可する。正準エンベロープにcanonicalizationキーを持つ点もJCS裸値とは異なる（JCS完全準拠とは称しない）"
+  },
+  "pdpPolicyVersion": "c2-poc-pdp-v1",
+  "docWritten": "apps/server/poc/c2/docs/s1-spec.md",
+  "defectsOrResidualRisks": [
+    "siso-canon-v1はJCS完全準拠ではなく整数限定（仕様書に明記）",
+    "H5は限定正規表現のみでPII網羅検出を主張しない（H5-P06どおり補助統制）"
+  ],
+  "verdict": "pass",
+  "proceedToNextStage": true
+}

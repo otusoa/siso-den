@@ -1,0 +1,173 @@
+{
+  "stage": "S2",
+  "recordedAt": "2026-12-28T08:23:57.430Z",
+  "gitHead": "def9a4796d13c6433c5cc3964fce810b65c3895b",
+  "stagePoC": "PoC-A",
+  "fixtureIds": [
+    "synthetic:source:10",
+    "synthetic:evidence-artifact-id-only"
+  ],
+  "realHistoricalSourceFixture": {
+    "status": "not-run",
+    "reason": "外部AI Providerへの送信まで明示許諾された実史料の根拠がリポジトリ上で確認できないため（許諾推定禁止）。既存許可はローカルOCR用途。"
+  },
+  "commands": [
+    "docker compose exec -T worker node --experimental-strip-types .../stages/s2.mjs"
+  ],
+  "stubEvidenceNote": "拒否ケースはstub受信0件、許可ケースのみ1件受信しメモリ上の受信bodyでCanary非含有を検証",
+  "dbAndTransactionResults": {
+    "rightsTableImmutableViaAppRole": true,
+    "singleParentColumnLimitReproduced": true
+  },
+  "suite": {
+    "suite": "S2",
+    "total": 9,
+    "passed": 9,
+    "failed": 0,
+    "status": "pass",
+    "results": [
+      {
+        "name": "正常な派生連鎖（史料→原典→OCR→翻刻→校訂→翻訳）はpermit",
+        "status": "pass",
+        "ms": 24,
+        "detail": {
+          "traversedSubjects": 6,
+          "revisionIds": [
+            "01d1e1f8-cf5e-49c9-867e-a876b74aafcb",
+            "dc4dba94-e890-4c2f-8a60-dc0fae074b4b",
+            "e9be015f-b018-4098-9c02-755c4ffb7478",
+            "4b649336-98fe-445e-a857-4875e1a9c4bd",
+            "cf419a75-9cb1-4b26-a053-c9862a5ebc59",
+            "85ae211e-23a6-43cd-952c-99c9aa28c9e1"
+          ]
+        }
+      },
+      {
+        "name": "親prohibit＋子permit：全階層位置（親・中間・辞書）で子の許可が上書きできずdeny",
+        "status": "pass",
+        "ms": 96,
+        "detail": [
+          {
+            "targetKind": "artifact",
+            "effect": "prohibit",
+            "allowed": false
+          },
+          {
+            "targetKind": "synthetic-transcript",
+            "effect": "prohibit",
+            "allowed": false
+          },
+          {
+            "targetKind": "synthetic-revised",
+            "effect": "prohibit",
+            "allowed": false
+          },
+          {
+            "targetKind": "synthetic-translated",
+            "effect": "prohibit",
+            "allowed": false
+          }
+        ]
+      },
+      {
+        "name": "複数親（翻訳＋辞書）：一方の親がprohibitなら子はdeny",
+        "status": "pass",
+        "ms": 18,
+        "detail": {
+          "parentsOfTranslation": 2,
+          "effect": "prohibit",
+          "allowed": false
+        }
+      },
+      {
+        "name": "単一親parent_artifact_idの限界：第2親（辞書）の禁止をDB列だけの追跡では見落とし、最小関係表では捕捉できる",
+        "status": "pass",
+        "ms": 62,
+        "detail": {
+          "singleParentLineageIds": [
+            "bca7e282-2d37-4e00-99df-968e937401fe",
+            "9c056f89-ccae-43bc-b219-9e0b07fbe2e4"
+          ],
+          "omittedParentArtifactId": "2582da6c-5aab-4453-8258-1795074f68f4",
+          "naiveLineageConclusion": "dictionary prohibited, but not visited => effectively allowed by chain",
+          "relationTableEffect": "prohibit"
+        }
+      },
+      {
+        "name": "unknown混在・Evidence不足・存在しない証拠Artifact参照はdeny",
+        "status": "pass",
+        "ms": 63,
+        "detail": {
+          "unknownAllowed": false,
+          "noEvidenceAllowed": false,
+          "missingEvidenceArtifactRowAllowed": false
+        }
+      },
+      {
+        "name": "ダイヤモンド合流（共通祖先・2経路）は循環と誤判定せず、真の循環と欠損親はdeny",
+        "status": "pass",
+        "ms": 202,
+        "detail": {
+          "diamondEffect": "permit",
+          "cycleDetected": true,
+          "cycleAllowed": false,
+          "missingParentInvalid": true
+        }
+      },
+      {
+        "name": "有効期限切れ・確認期限reviewDueAt超過・条件（operation/purpose/provider/model/region/retention/training）不一致はdeny",
+        "status": "pass",
+        "ms": 148,
+        "detail": {
+          "rejected": [
+            "purpose不一致",
+            "provider不一致",
+            "model不一致",
+            "region不一致",
+            "retention不一致",
+            "validUntil",
+            "evidenceReviewDue"
+          ],
+          "allowedProvidersIntersection": [
+            "P1"
+          ],
+          "childAskingP2Matches": false
+        }
+      },
+      {
+        "name": "Rights Revision v1/v2：過去Runの権利参照は不変、新しい禁止は新規Runをdeny",
+        "status": "pass",
+        "ms": 43,
+        "detail": {
+          "pastRunId": "869c7c03-bfd0-4ad4-b79b-e82cea3913f9",
+          "pastRunPinnedRevisionId": "5b3daff3-eee9-4463-adb6-f462149d3810",
+          "v2Id": "fc3121f7-cc3a-4220-8962-d6597c0bd05d",
+          "oldVersionUnchanged": true,
+          "newRunAllowedUnderV2": false
+        }
+      },
+      {
+        "name": "Evidence参照・URI・バイナリは内部判定に使いつつstub受信payloadには一切出ない／拒否ケースのstub受信は0件",
+        "status": "pass",
+        "ms": 336,
+        "detail": {
+          "denyStubDelta": 0,
+          "allowStubDelta": 1,
+          "forbiddenEvidenceTokensChecked": 4,
+          "evidenceArtifactUnchanged": true
+        }
+      }
+    ]
+  },
+  "foundDefectsFixedDuringStage": [
+    "適用対象外（別purpose等）のルールしか存在しない場合に matchedRuleCount=0 で sawUnknown が立たず permit になった -> 適用ルール0件をunknown(deny)へ修正し再試験で合格",
+    "親permitの providerIds を適用フィルタとして除外していたため、要求Providerが親の許可外の場合に親の制限が積集合から消えた -> permitのproviderIdsは常に制約集合へ積集合適用し、積集合外はunknown(deny)へ修正"
+  ],
+  "limitationsAndDesignFindings": [
+    "siso.artifacts.parent_artifact_id は単一親しか保持できず、辞書等の第2親を表現できないことをDB実データで実証した",
+    "関係を持つための最小補助関係表（親キー・子キー・関係種別）または不変Revision参照でのエッジ集合が必要",
+    "過去Runの権利参照はAttempt非公開メタデータ（pinnedRightsRevisionIds）で保持できた（公開APIのresult非公開制約は維持）"
+  ],
+  "verdict": "pass",
+  "proceedToNextStage": true
+}

@@ -1,0 +1,95 @@
+{
+  "recordedAt": "2026-12-28T08:06:06.090Z",
+  "git": {
+    "branch": "feat/ocr-ui",
+    "head": "def9a4796d13c6433c5cc3964fce810b65c3895b",
+    "upstream": "origin/feat/ocr-ui",
+    "aheadBehind": "0\t0",
+    "remoteSha": "def9a4796d13c6433c5cc3964fce810b65c3895b",
+    "trackedDirty": "",
+    "untrackedPaths": [
+      "?? apps/server/poc/c2/"
+    ],
+    "preTaskBaselineRecordedClean": true
+  },
+  "versions": {
+    "hostNode": "v24.19.0",
+    "pnpm": "12.29.0",
+    "postgres": "17.12",
+    "drizzleOrm": "0.45.4",
+    "betterAuth": "1.7.30",
+    "graphileWorker": "0.18.1",
+    "dockerServer": "29.10.2"
+  },
+  "migrations": [
+    "0000_living_eternity.sql",
+    "0001_military_vargas.sql",
+    "0002_omniscient_rogue.sql"
+  ],
+  "outlineDocs": [
+    {
+      "id": "LFDKX2LubI",
+      "revision": 3,
+      "title": "Phase C2｜外部送信安全基盤・統合技術仕様書"
+    },
+    {
+      "id": "fMMurbf46J",
+      "revision": 2,
+      "title": "Phase C2｜統合PoC実行指示書（OpenCode向け）"
+    }
+  ],
+  "network": {
+    "id": "b7bb84cc249a61be0a122379666b8873ff2f5f242743f85396c083b04d6fd103",
+    "name": "siso-c2-poc_internal",
+    "internal": true,
+    "attachedContainers": [
+      "siso-c2-poc-db-1",
+      "siso-c2-poc-stub-1",
+      "siso-c2-poc-worker-1"
+    ],
+    "ipamSubnets": [
+      "192.168.32.0/20"
+    ]
+  },
+  "containers": [
+    {
+      "name": "siso-c2-poc-db-1",
+      "image": "postgres:17.12",
+      "networks": [
+        "siso-c2-poc_internal"
+      ],
+      "publishedBindings": {},
+      "envDbRefs": [
+        "POSTGRES_DB=siso_c2_poc",
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/postgresql/17/bin",
+        "PGDATA=/var/lib/postgresql/data"
+      ]
+    },
+    {
+      "name": "siso-c2-poc-stub-1",
+      "image": "node:24-bookworm-slim",
+      "networks": [
+        "siso-c2-poc_internal"
+      ],
+      "publishedBindings": {},
+      "envDbRefs": []
+    },
+    {
+      "name": "siso-c2-poc-worker-1",
+      "image": "node:24-bookworm-slim",
+      "networks": [
+        "siso-c2-poc_internal"
+      ],
+      "publishedBindings": {},
+      "envDbRefs": [
+        "C2_ADMIN_DB_URL=postgresql://c2_admin:c2_admin_poc_only@db:5432/siso_c2_poc",
+        "C2_APP_DB_URL=postgresql://c2_app:c2_app_poc_only@db:5432/siso_c2_poc",
+        "C2_DB_NAME=siso_c2_poc"
+      ]
+    }
+  ],
+  "externalEgressTests": {
+    "db": "TCP_BLOCKED_OR_TIMEOUT\n0\n3",
+    "stub": "TCP_BLOCKED_ERR_ENETUNREACH\ndefault_v4_routes=1"
+  }
+}

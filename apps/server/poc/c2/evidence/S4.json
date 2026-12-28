@@ -1,0 +1,228 @@
+{
+  "stage": "S4",
+  "recordedAt": "2026-12-28T08:35:46.063Z",
+  "gitHead": "def9a4796d13c6433c5cc3964fce810b65c3895b",
+  "stagePoC": "PoC-C",
+  "fixtureIds": [
+    "synthetic:multiple per-case isolated fixtures (lineage source:oRiginal:alto hashed in DB)"
+  ],
+  "commands": [
+    "docker compose exec -T worker node --experimental-strip-types .../stages/s4.mjs"
+  ],
+  "expectations": {
+    "tenMutationsRejected": true,
+    "previewTtlMs": 900000,
+    "parallelConfirmExactlyOne": true,
+    "previewImmutableColumnsProtectedByDbPrivilegeAndTrigger": true,
+    "atomicRollbackOfConsentRunJobReservation": true
+  },
+  "dbAndTransactionEvidence": {
+    "faultAfterStepsReached": "injected_fault_at_consume_after_run_job_budget",
+    "consumedAfterRollback": false,
+    "jobsDelta": 0,
+    "runsDelta": 0,
+    "reservationsDelta": 0,
+    "ledgerDelta": 0,
+    "graphileJobParticipatesInSameTx": true
+  },
+  "parallelEvidence": {
+    "parallelCount": 20,
+    "winners": 1,
+    "losers409": 19,
+    "runs": 1,
+    "jobs": 1,
+    "reservations": 1,
+    "ledgerReserveEvents": 1,
+    "accountReservedCents": 5
+  },
+  "stubReceivedDeltaAcrossS4ConfirmTests": "全ケースでConfirmはHTTP送信を伴わずstub増分0（許可ケースの送信はS6/S8 Workerで検証）",
+  "suite": {
+    "suite": "S4",
+    "total": 9,
+    "passed": 9,
+    "failed": 0,
+    "status": "pass",
+    "results": [
+      {
+        "name": "Preview生成：サーバー側固定入力・15分TTL・表示DTOにBase64/Evidenceがなく、クライアント本文/Base64/digestは拒否",
+        "status": "pass",
+        "ms": 105,
+        "detail": {
+          "previewId": "045eff06-6fc2-472e-8274-7c4210332693",
+          "ttlMs": 900000,
+          "clientForgeryRejected": 3
+        }
+      },
+      {
+        "name": "DB権限・トリガー：アプリロール/管理者ともPreview不変列を書き換えられず、DELETEもできない",
+        "status": "pass",
+        "ms": 109,
+        "detail": {
+          "appColumnUpdateBlocked": true,
+          "adminTriggerBlocked": true,
+          "deleteBlocked": true
+        }
+      },
+      {
+        "name": "正常Consent Confirm：Consent消費・Run・Graphile Job・予算予約が同一Txで1回だけ作られる",
+        "status": "pass",
+        "ms": 130,
+        "detail": {
+          "runId": "845a42b5-0b09-4041-96ea-17c7c7658d5b",
+          "jobCount": 1,
+          "reservationState": "reserved",
+          "consumedOnce": true
+        }
+      },
+      {
+        "name": "10要素変更（Confirm経路）：1原典〜10価格版の各変更・クライアント改変で旧Consentは使えず新規Run/消費0",
+        "status": "pass",
+        "ms": 528,
+        "detail": [
+          {
+            "item": "1-original",
+            "confirmStatus": 409,
+            "code": "INPUT_OR_PAYLOAD_CHANGED",
+            "runsCreated": 0
+          },
+          {
+            "item": "2-ocr-artifact",
+            "confirmStatus": 409,
+            "code": "INPUT_OR_PAYLOAD_CHANGED",
+            "runsCreated": 0
+          },
+          {
+            "item": "3-region",
+            "confirmStatus": 409,
+            "code": "INPUT_OR_PAYLOAD_CHANGED",
+            "runsCreated": 0
+          },
+          {
+            "item": "4-ocr-text",
+            "confirmStatus": 409,
+            "code": "INPUT_OR_PAYLOAD_CHANGED",
+            "runsCreated": 0
+          },
+          {
+            "item": "5-provider",
+            "confirmStatus": 400,
+            "code": "INVALID_REQUEST",
+            "runsCreated": 0
+          },
+          {
+            "item": "6-model",
+            "confirmStatus": 409,
+            "code": "PROVIDER_PROFILE_REVISION_CHANGED",
+            "runsCreated": 0
+          },
+          {
+            "item": "7-purpose",
+            "confirmStatus": 400,
+            "code": "INVALID_REQUEST",
+            "runsCreated": 0
+          },
+          {
+            "item": "8-rights-revision",
+            "confirmStatus": 409,
+            "code": "RIGHTS_REVISION_CHANGED",
+            "runsCreated": 0
+          },
+          {
+            "item": "9-profile-revision",
+            "confirmStatus": 409,
+            "code": "PROVIDER_PROFILE_REVISION_CHANGED",
+            "runsCreated": 0
+          },
+          {
+            "item": "10-price-revision",
+            "confirmStatus": 409,
+            "code": "PRICE_REVISION_CHANGED",
+            "runsCreated": 0
+          }
+        ]
+      },
+      {
+        "name": "Preview TTL 15分超過・期限境界ではConfirm拒否・新Preview要求",
+        "status": "pass",
+        "ms": 1759,
+        "detail": {
+          "expiredConfirmStatus": 410,
+          "shortExpiryConfirmStatus": 410,
+          "runsCreated": 0
+        }
+      },
+      {
+        "name": "N並行Confirm（20並行）：Run/Job/予約/Consent消費は最大1回、敗者は全て409",
+        "status": "pass",
+        "ms": 339,
+        "detail": {
+          "parallelCount": 20,
+          "winners": 1,
+          "losers409": 19,
+          "runs": 1,
+          "jobs": 1,
+          "reservations": 1,
+          "ledgerReserveEvents": 1,
+          "accountReservedCents": 5
+        }
+      },
+      {
+        "name": "Confirm応答喪失：POST再送は基本409、GETで消費先Runを照合。冪等キー付き再試行も同じRunのみ",
+        "status": "pass",
+        "ms": 115,
+        "detail": {
+          "firstStatus": 201,
+          "getLookupRunMatches": true,
+          "blindRetryStatus": 409,
+          "idempotentRetryReturnedSameRun": true,
+          "keyReuseOnOtherPreviewStatus": 409
+        }
+      },
+      {
+        "name": "Confirm rollback原子性：Consent消費直前のDB障害でRun・Graphile Job・予算予約・台帳が全てROLLBACKされる（同一Tx参加の実証）",
+        "status": "pass",
+        "ms": 84,
+        "detail": {
+          "faultAfterStepsReached": "injected_fault_at_consume_after_run_job_budget",
+          "consumedAfterRollback": false,
+          "jobsDelta": 0,
+          "runsDelta": 0,
+          "reservationsDelta": 0,
+          "ledgerDelta": 0,
+          "graphileJobParticipatesInSameTx": true
+        }
+      },
+      {
+        "name": "Pre-Run拒否（AUTHZ・Rights禁止）：偽Runを作らずc2_poc.decisionsに理由付きで記録し、stub受信0",
+        "status": "pass",
+        "ms": 102,
+        "detail": {
+          "authzDecisionRow": {
+            "run_id": null,
+            "allowed": false,
+            "reason_codes": [
+              "AUTHZ_DENIED"
+            ]
+          },
+          "rightsDecisionRow": {
+            "run_id": null,
+            "allowed": false,
+            "reason_codes": [
+              "TRANSFER_PERMISSION_UNKNOWN",
+              "TRANSFER_PROHIBITED"
+            ]
+          },
+          "fakeRunsCreated": 0,
+          "stubDelta": 0
+        }
+      }
+    ]
+  },
+  "notes": [
+    "Graphile Workerの add_job (c2_poc.register_transfer_job) が同一PostgreSQLトランザクション内で実行され、後段のConsent消費失敗時にジョブ行ごとROLLBACKされることを実測で確認した",
+    "Previewの正本は c2_poc.previews であり runs.result は逆参照バックポインタのみに限定した（runs.result変更後もPreview digestは不変）",
+    "直接UPDATE消費列の列GRANTはSQLインジェクション時の自己同意リスクが残るため、S9ではSECURITY DEFINERのconsume関数のみEXECUTEさせる案を推奨する"
+  ],
+  "verdict": "pass",
+  "proceedToNextStage": true
+}

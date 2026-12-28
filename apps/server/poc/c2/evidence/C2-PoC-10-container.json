@@ -1,0 +1,46 @@
+{
+  "stage": "C2-PoC-10-container",
+  "recordedAt": "2026-12-28T08:50:01.036Z",
+  "gitHead": "def9a4796d13c6433c5cc3964fce810b65c3895b",
+  "versions": {
+    "vitest": "5.1.2",
+    "vite": "8.4.5",
+    "node": "v24.24.0",
+    "vitestPeerVite": "^6.4.0 || ^7.0.0 || ^8.0.0",
+    "vitestEnginesNode": "^22.12.0 || ^24.0.0 || >=26.0.0"
+  },
+  "timingsMs": {
+    "nodeTest3Runs": [
+      2070,
+      2585,
+      2582
+    ],
+    "nodeTestMean": 2412,
+    "vitestMigrated3Runs": [
+      5927,
+      5735,
+      5535
+    ],
+    "vitestMigratedMean": 5732,
+    "parallelProbeWall": 4143,
+    "serialProbeWall": 6970,
+    "unitWall": 27649,
+    "integrationWall": 42146
+  },
+  "diagnosticSample": "    },\n-   \"reasonCode\": \"UNSATISFIED_CONDITION\",\n+   \"reasonCode\": \"TRANSFER_PROHIBITED\",\n  }\n ❯ tests-vitest/diagnostics/fail-probe.test.mjs:5:77\n      3| // 診断性測定専用の意図的失敗テスト（通常suiteのinclude対象外。別コマンドで明示実行して終了コード1とdiff表示を記録する）\n      4| it('diagnostic probe: 意図的な値の相違で差分表示を出す', () => {\n      5|   expect({ reasonCode: 'TRANSFER_PROHIBITED', nested: { allowed: false…\n       |                                                                             ^\n      6| })\n      7|\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯",
+  "cleanupProbeRows": [
+    {
+      "namespace": "cleanup-log:failprobe-b1c9cbad",
+      "marker": "cleanup-ran"
+    }
+  ],
+  "checks": {
+    "unitPass": true,
+    "integrationPassAndCleanedUp": true,
+    "failureStillRunsAfterAllCleanup": true,
+    "failureDiffDiagnosticPresent": true,
+    "parallelFasterThanSerial": true,
+    "migratedVitestPass": true
+  },
+  "verdict": "pass"
+}

@@ -1,0 +1,95 @@
+# Phase C2 統合PoC専用の使い捨てCompose構成（製品composeとは完全分離）
+name: siso-c2-poc
+
+services:
+  db:
+    image: postgres:17.12
+    environment:
+      POSTGRES_DB: siso_c2_poc
+      POSTGRES_USER: c2_admin
+      POSTGRES_PASSWORD: c2_admin_poc_only
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - internal
+    # ホスト公開ポートを持たせず、internal network内のコンテナからのみ到達可能にする
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U c2_admin -d siso_c2_poc"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  stub:
+    image: node:24-bookworm-slim
+    command: ["node", "/mnt/host/c/Users/otuso/pull-request/siso-den/apps/server/poc/c2/src/stub-server.mjs"]
+    working_dir: /mnt/host/c/Users/otuso/pull-request/siso-den/apps/server
+    environment:
+      C2_DUMMY_BEARER: c2-dummy-bearer-not-a-real-key
+      STUB_LEDGER_PATH: /evidence/stub-receiver-ledger.ndjson
+    volumes:
+      - type: bind
+        source: C:/Users/otuso/pull-request/siso-den
+        target: /mnt/host/c/Users/otuso/pull-request/siso-den
+        read_only: true
+      - type: bind
+        source: ./evidence
+        target: /evidence
+        read_only: false
+    tmpfs:
+      - /tmp
+    networks:
+      - internal
+    # データ受信ポート・制御ポートともホストへpublishせずinternal network限定
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/__health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  worker:
+    image: node:24-bookworm-slim
+    # PoCテストドライバおよび別Workerプロセスの実行ホスト。常駐はせずexecで個別起動する
+    command: ["node", "-e", "setInterval(() => {}, 60000)"]
+    working_dir: /mnt/host/c/Users/otuso/pull-request/siso-den/apps/server
+    environment:
+      C2_DB_HOST: db
+      C2_DB_NAME: siso_c2_poc
+      C2_ADMIN_DB_URL: postgresql://c2_admin:c2_admin_poc_only@db:5432/siso_c2_poc
+      C2_APP_DB_URL: postgresql://c2_app:c2_app_poc_only@db:5432/siso_c2_poc
+      C2_STUB_ORIGIN: http://stub:8080
+      C2_DUMMY_BEARER: c2-dummy-bearer-not-a-real-key
+      # 製品実Provider環境変数の誤設定に似せたダミー値（PoC Workerは参照せず、C1 mock-only検証でのみ使用）
+      MOONSHOT_BASE_URL: http://stub:8080/v1
+      MOONSHOT_API_KEY: c2-dummy-bearer-not-a-real-key
+      MOONSHOT_MODEL: c2-dummy-model
+      SISO_EVALUATION_USE_OPENCODE: "false"
+    volumes:
+      - type: bind
+        source: C:/Users/otuso/pull-request/siso-den
+        target: /mnt/host/c/Users/otuso/pull-request/siso-den
+        read_only: true
+      - type: bind
+        source: ./evidence
+        target: /evidence
+        read_only: false
+      - type: bind
+        source: ./docs
+        target: /poc-docs
+        read_only: false
+      - type: bind
+        source: C:/Users/otuso/pull-request/siso-den/.data/c2-poc-vitest-linux
+        target: /vitest
+        read_only: true
+    tmpfs:
+      - /tmp
+    networks:
+      - internal
+
+networks:
+  internal:
+    name: siso-c2-poc_internal
+    internal: true
+
+volumes:
+  pgdata:
+    name: siso-c2-poc_pgdata
