@@ -27,6 +27,8 @@ Node.js 24.x と pnpm 12.29.0 を使用します。リポジトリ直下で `pnp
 
 史料閲覧には、ローカルの PostgreSQL と認証の設定が必要です。リポジトリ直下の `.env` に `SISO_DATABASE_URL`（アプリ用ロール）、`SISO_AUTH_ORIGIN=http://127.0.0.1:5173`、32文字以上の `SISO_AUTH_SECRET` を設定してください。空のDBで起動する場合は、マイグレーションと権限を適用した上で `SISO_INITIAL_OWNER_USERNAME` と15文字以上の `SISO_INITIAL_OWNER_PASSWORD` も設定します。原典ファイルの保存・配信には `SISO_STORAGE_ROOT` を設定します。
 
+オーナーは `/sources` の「新規史料登録」で、史料名と任意の書誌情報、512 MiB以下の原典PDFを確認して保存できます。史料は研究者とオーナーが閲覧できます。詳細画面で原典をプレビューし、必要なときに「OCR実行設定」から手動で実行します。PDF保存だけが失敗した場合は、同じ画面で再試行するか、登録済みの史料から「原典PDFを追加」を開きます。
+
 ## 機能4（OCR）の製品APIとWorker
 
 詳細設計（`docs/design/vertical-slice-detailed-design.md` §3.4・§4）に基づき、OCRの手動Run作成・取得・取消APIと Graphile Worker の `ocr:run` Task を実装しています。外部AI送信や課金は行わず、原典はローカルのNDLOCR-Liteだけに入力します。

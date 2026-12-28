@@ -19,6 +19,8 @@ export default defineHandler(async (event) => {
   }).from(sourceRevisions).innerJoin(sources, eq(sources.id, sourceRevisions.sourceId))
     .where(and(eq(sources.id, id), eq(sourceRevisions.version, version), reader.canRead))
   if (!revision) return sourceNotFound()
-  const dto = revisionDtoSchema.parse({ ...revision, createdAt: revision.createdAt.toISOString() })
+  const metadata = { ...revision.metadata }
+  delete metadata._sisoSourceRegistration
+  const dto = revisionDtoSchema.parse({ ...revision, metadata, createdAt: revision.createdAt.toISOString() })
   return Response.json(dto, { headers: privateHeaders })
 })

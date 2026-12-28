@@ -88,8 +88,16 @@ export async function publishOriginal(root: string, entry: ManifestEntry) {
 }
 
 export async function discardStagedOriginal(root: string, entry: ManifestEntry) {
+  await unlinkIfPresent(stagingPath(root, entry.id))
+}
+
+export async function discardPublishedOriginal(root: string, entry: ManifestEntry) {
+  await unlinkIfPresent(originalPath(root, entry.id))
+}
+
+async function unlinkIfPresent(path: string) {
   try {
-    await unlink(stagingPath(root, entry.id))
+    await unlink(path)
   } catch (error) {
     if (!isMissing(error)) throw error
   }

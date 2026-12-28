@@ -17,8 +17,14 @@ RUN pnpm --filter @siso-den/web build
 
 FROM node:24-bookworm-slim
 WORKDIR /app
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends python3-venv \
+  && python3 -m venv /opt/siso-pdf \
+  && /opt/siso-pdf/bin/pip install --no-cache-dir pypdfium2==4.30.0 Pillow==13.0.0 lxml==6.1.3 \
+  && rm -rf /var/lib/apt/lists/*
 COPY --from=build --chown=node:node /app/apps/web/.output/ ./
+COPY lib/ocr_pipeline.py lib/ocr_alto.py ./lib/
 USER node
-ENV HOST=0.0.0.0 PORT=3000 BETTER_AUTH_TELEMETRY=false
+ENV HOST=0.0.0.0 PORT=3000 BETTER_AUTH_TELEMETRY=false SISO_OCR_REPO_ROOT=/app SISO_OCR_PYTHON=/opt/siso-pdf/bin/python
 EXPOSE 3000
 CMD ["node", "server/index.mjs"]

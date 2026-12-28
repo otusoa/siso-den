@@ -42,6 +42,8 @@ export const originalFileDtoSchema = z.object({
   createdAt: z.string(),
 })
 export type OriginalFileDto = z.infer<typeof originalFileDtoSchema>
+export const listOriginalFilesDtoSchema = z.object({ originals: z.array(originalFileDtoSchema) })
+export const MAX_ORIGINAL_BYTES = 512 * 1024 * 1024
 
 // 機能3: 原文閲覧 GET /api/sources/:id/revisions/:version
 export const revisionDtoSchema = z.object({

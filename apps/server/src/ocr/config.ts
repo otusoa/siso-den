@@ -20,7 +20,7 @@ export function repoRootDir() {
 }
 
 export function getOcrConfig(overrides: Partial<OcrConfig> = {}): OcrConfig {
-  const repoRoot = overrides.repoRoot ?? repoRootDir()
+  const repoRoot = overrides.repoRoot ?? process.env.SISO_OCR_REPO_ROOT ?? repoRootDir()
   const venvPython = process.platform === 'win32'
     ? join(repoRoot, '.data', 'ocr-env', 'Scripts', 'python.exe')
     : join(repoRoot, '.data', 'ocr-env', 'bin', 'python')

@@ -70,6 +70,11 @@ export function isOwner(actor: Actor | undefined) {
   return roleSchema.safeParse(actor?.role).data === 'owner' && !actor?.stopped
 }
 
+export function isAllowedWriteOrigin(request: Request) {
+  const origin = request.headers.get('origin')
+  return origin === null || origin === new URL(process.env.SISO_AUTH_ORIGIN!).origin
+}
+
 // OCR実行要求の権限（詳細設計 §2: researcher/owner かつ閲覧権限あり）。APIとWorker再評価で共用する。
 export function canRequestOcr(actor: Actor | undefined, visibility: 'member' | 'researcher' | 'owner') {
   const parsed = roleSchema.safeParse(actor?.role)

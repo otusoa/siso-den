@@ -26,6 +26,9 @@
 !packages/shared/package.json
 !packages/shared/src/
 !packages/shared/src/**
+!lib/
+!lib/ocr_pipeline.py
+!lib/ocr_alto.py
 **/.env*
 **/.data
 **/.output

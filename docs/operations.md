@@ -35,6 +35,15 @@ docker run --rm --name siso-den-web --env-file <本番Web設定ファイル> -p 
 
 例ではコンテナ内の `SISO_STORAGE_ROOT=/data/siso` を設定し、実行ユーザー `node` に必要なファイル権限を与えます。DB URLにはコンテナから到達できるホスト、認証Originにはブラウザからアクセスする公開Originを設定します。製品ComposeはDB用です。DockerfileはWeb/APIの成果物のみを配布するため、Workerはソース・依存パッケージ・Python環境・XSDを備えた別サービスとして実行します。同じDBと原典データにアクセスできるようにしてください。
 
+### 史料登録と原典PDF
+
+- Web/API側で、PDFのページ数検証とPNGプレビューに既存のPythonとPDFiumを使います。Webイメージはこの描画環境を同梱します。別のランタイムでビルド成果物を配布する場合は、`SISO_OCR_REPO_ROOT` に `lib/ocr_pipeline.py` と `lib/ocr_alto.py` が配置されたルート、`SISO_OCR_PYTHON` に pypdfium2・Pillow・lxml を使える実行ファイルを指定します。手動OCRには別途Workerとジョブ登録関数が必要です。
+- 上限は既定でPDF本体512 MiB、multipart全体は追加64 KiBまでです。`SISO_ORIGINAL_MAX_BYTES` に正の整数を指定すると、サーバー側の上限を引き下げられます。リバースプロキシにも上限とタイムアウトを設定します。Web/APIはmultipartをメモリ上で解析するため、同時アップロード数に応じたメモリを確保してください。
+- 史料と初版は一つのDBトランザクションで作成します。原典は `SISO_STORAGE_ROOT/staging` に保存し、PDF検証とSHA-256照合の後、`originals` へハードリンクで公開します。両ディレクトリは同じファイルシステムに置いてください。同じ史料の同じ版への同一SHA-256は `409 duplicate` です。
+- 登録画面は同じ再試行キーで史料の二重作成を防ぎ、同じPDFの再送で重複を受け取った場合は詳細に進みます。再試行キーは画面を開いている間保持します。画面を閉じた後は史料一覧で登録結果を確認し、登録済みの史料には詳細画面の「原典PDFを追加」を使います。
+- DBロールバック時は公開済みファイルを照合して補償削除します。DBに再接続できず確定結果が不明な場合やプロセスが強制終了した場合は、原典の削除前に `siso.original_files` のUUIDとストレージを照合してください。稼働中のアップロードと取り違えないよう、照合は書き込みを止めた状態で行います。
+- 検証は空の専用PostgreSQLと合成PDFを使います。メジャーなブラウザのうち既定はEdgeです。`SISO_REGISTRATION_TEST_DB_URL` に `siso_registration_test` で始まる空のDBを指定し、`node --test apps/server/src/storage/source-registration.test.mjs` を実行します。
+
 ホスト起動では `pnpm --filter @siso-den/web build` の後、環境変数を起動環境に渡して `pnpm --filter @siso-den/web start` を実行します。ルートの `pnpm build` / `pnpm start` は旧Nuxt試作品用です。このガイドの内容はDockerfileとパッケージ設定に基づく手順です。本番ホストでのデプロイは未確認です。
 
 ## ログと異常終了
