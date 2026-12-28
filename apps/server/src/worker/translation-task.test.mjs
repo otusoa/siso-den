@@ -16,7 +16,7 @@ import { createAuth } from '../auth/auth.ts'
 import { registerRightsRevision } from '../c2/rights.ts'
 import { adoptEditorialRevision, createEditorialRevision } from '../editorial/service.ts'
 import { seedC2Fixture } from '../../tests-c2/helpers.mjs'
-import { createTranslationTask, enqueueTranslation, processTranslation } from './translation-task.ts'
+import { createTranslationTask, enqueueTranslation, processTranslation, recoverExhaustedTranslations } from './translation-task.ts'
 
 const adminUrl = process.env.SISO_TRANSLATION_TEST_ADMIN_URL
 const appUrl = process.env.SISO_TRANSLATION_TEST_APP_URL
@@ -94,6 +94,150 @@ test('許諾済み合成史料の現代語訳を実API・Graphile・校訂画面
     return response
   }
   const denied = () => assert.fail('拒否対象のモックが呼ばれた')
+  const exhausted = await queue(request)
+  const readJob = async () => (await admin.query(
+    'select attempts,max_attempts,locked_by from graphile_worker._private_jobs where key=$1', [`translation:${exhausted}`],
+  )).rows[0]
+  const unlocker = await makeWorkerUtils({ pgPool: admin })
+  try {
+    for (let seq = 1; seq <= 3; seq++) {
+      const child = spawn(process.execPath, ['--experimental-transform-types', '--input-type=module', '-e', `
+        import { run } from 'graphile-worker'
+        import { Pool } from 'pg'
+        import { processTranslation } from './src/worker/translation-task.ts'
+        const pool = new Pool({ connectionString: process.env.SISO_TRANSLATION_TEST_APP_URL })
+        await run({
+          connectionString: process.env.SISO_TRANSLATION_TEST_ADMIN_URL,
+          taskList: { 'translation:run': ({ runId }) => processTranslation(pool, runId, () => {
+            console.log('TRANSLATION_FINALIZING')
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3500)
+            process.exit(42)
+          }) },
+          noHandleSignals: true, pollInterval: 50,
+        })
+      `], { cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: ['ignore', 'pipe', 'pipe'] })
+      const exited = new Promise(resolve => child.once('exit', resolve))
+      const started = new Promise((resolve, reject) => {
+        child.stdout.on('data', chunk => { if (String(chunk).includes('TRANSLATION_FINALIZING')) resolve() })
+        child.once('exit', code => reject(new Error(`Workerが準備前に終了: ${code}`)))
+        child.once('error', reject)
+      })
+      await started
+      const job = await readJob()
+      assert.equal(job.attempts, seq)
+      assert.equal(job.max_attempts, 3)
+      assert.ok(job.locked_by)
+      assert.equal(await recoverExhaustedTranslations(app), 0)
+      assert.equal(await exited, 42)
+      assert.equal(await recoverExhaustedTranslations(app), 0)
+      // 死亡が確認できたWorkerだけをGraphileの管理APIで解錠する。
+      await unlocker.forceUnlockWorkers([job.locked_by])
+      if (seq < 3) {
+        assert.equal(await recoverExhaustedTranslations(app), 0)
+        await admin.query('update graphile_worker._private_jobs set run_at=now() where key=$1', [`translation:${exhausted}`])
+      }
+    }
+  } finally {
+    await unlocker.release()
+  }
+  const recovered = await Promise.all([recoverExhaustedTranslations(app), recoverExhaustedTranslations(app)])
+  assert.equal(recovered.reduce((total, count) => total + count), 1)
+  await processTranslation(app, exhausted, denied)
+  assert.equal(await recoverExhaustedTranslations(app), 0)
+  const ended = (await admin.query(
+    `select r.status,a.outcome,b.state from siso.runs r
+     join siso.attempts a on a.run_id=r.id join siso.budget_reservations b on b.run_id=r.id where r.id=$1`, [exhausted],
+  )).rows[0]
+  assert.deepEqual(ended, { status: 'failed', outcome: 'retry_exhausted', state: 'released' })
+  assert.deepEqual((await admin.query(
+    `select l.kind from siso.budget_ledger_entries l join siso.budget_reservations b on b.id=l.reservation_id
+     where b.run_id=$1 order by l.created_at`, [exhausted],
+  )).rows.map(row => row.kind), ['reserve', 'release'])
+
+  for (const scenario of ['expired', 'changed', 'prohibited', 'valid']) {
+    const deadline = Date.now() + 5000
+    const rules = scenario === 'expired' ? [{ ...permit.rules[0], validUntilMs: deadline }] : permit.rules
+    await registerRightsRevision(app, owner, { ...permit, rules })
+    const runId = await queue(request)
+    await assert.rejects(processTranslation(app, runId, () => { throw new Error('準備済み') }), /準備済み/)
+    const control = await admin.connect()
+    const ready = Promise.withResolvers()
+    let execution
+    let competingRecovery
+    let calls = 0
+    try {
+      await control.query('begin')
+      await control.query('select pg_advisory_xact_lock(73950, hashtext($1))', [budgetId])
+      const observed = { async connect() {
+        const client = await app.connect()
+        return {
+          release: discard => client.release(discard),
+          query(sql, params) {
+            if (sql.includes('pg_advisory_xact_lock(73950')) ready.resolve(client.processID)
+            return client.query(sql, params)
+          },
+        }
+      } }
+      execution = processTranslation(observed, runId, input => {
+        calls++
+        return checkedMock(input)
+      })
+      const pid = await Promise.race([ready.promise, execution.then(() => assert.fail('予算待機前に終了'))])
+      for (let i = 0; ; i++) {
+        const blocked = (await control.query('select $1::int = any(pg_blocking_pids($2)) as blocked', [control.processID, pid])).rows[0].blocked
+        if (blocked) break
+        assert.ok(i < 100, '予算ロック待ちが確認できない')
+        await delay(20)
+      }
+      if (scenario === 'expired') {
+        assert.ok(Date.now() < deadline, '待機前に許諾が失効')
+        await delay(deadline - Date.now() + 20)
+      }
+      if (scenario === 'changed' || scenario === 'prohibited') {
+        await registerRightsRevision(app, owner, { ...permit, rules: [{
+          ...permit.rules[0], effect: scenario === 'changed' ? 'permit' : 'prohibit',
+        }] })
+      }
+      if (scenario === 'valid') {
+        // Graphile解錠と別経路からの再配送が重なった状態を作り、成果確定にRunロックを先取させる。
+        await admin.query('update graphile_worker._private_jobs set attempts=max_attempts where key=$1', [`translation:${runId}`])
+        const recovering = Promise.withResolvers()
+        const observedRecovery = {
+          query: (...args) => app.query(...args),
+          async connect() {
+            const client = await app.connect()
+            return {
+              release: discard => client.release(discard),
+              query(sql, params) {
+                if (sql.includes("kind='translate' for update")) recovering.resolve()
+                return client.query(sql, params)
+              },
+            }
+          },
+        }
+        competingRecovery = recoverExhaustedTranslations(observedRecovery)
+        await Promise.race([recovering.promise, competingRecovery.then(() => assert.fail('回収対象が見つからない'))])
+      }
+      await control.query('commit')
+      await execution
+      if (competingRecovery) assert.equal(await competingRecovery, 0)
+    } finally {
+      await control.query('rollback')
+      control.release()
+      await execution
+      await competingRecovery
+    }
+    const allowed = scenario === 'valid'
+    assert.equal(calls, allowed ? 1 : 0, scenario)
+    await processTranslation(app, runId, denied)
+    const verified = (await admin.query(
+      `select r.status,b.state,d.allowed from siso.runs r
+       join siso.budget_reservations b on b.run_id=r.id join siso.transfer_decisions d on d.run_id=r.id
+       where r.id=$1`, [runId],
+    )).rows
+    assert.deepEqual(verified, [{ status: allowed ? 'succeeded' : 'failed', state: allowed ? 'settled' : 'released', allowed }], scenario)
+  }
+  await registerRightsRevision(app, owner, permit)
   const draftRun = await queue(draftRequest)
   assert.ok((await adoptEditorialRevision(appDb, { actor, artifactId: draft.value.id, expectedSourceVersion: 2 })).ok)
   // 実プロセスを成果確定Txの途中で終了させ、別接続から同じRunを再配送する。
@@ -201,6 +345,7 @@ test('許諾済み合成史料の現代語訳を実API・Graphile・校訂画面
   assert.equal((await api(`/api/runs/${cancelledRun}/cancel`, researcher.header, {})).status, 200)
   await processTranslation(app, cancelledRun, denied)
   assert.equal((await admin.query('select status from siso.runs where id=$1', [cancelledRun])).rows[0].status, 'cancelled')
+  assert.equal(await recoverExhaustedTranslations(app), 0)
   worker = await run({ pgPool: admin, taskList: { 'translation:run': createTranslationTask(app) }, pollInterval: 100, noHandleSignals: true })
   const first = await api(path, researcher.header, { artifactId: saved.value.id, paragraph: 1 })
   assert.equal(first.status, 202, await first.clone().text())

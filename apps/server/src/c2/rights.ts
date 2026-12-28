@@ -166,7 +166,8 @@ export async function resolveCurrentRights(
   rootArtifactIds: string[],
   ctx: RightsRuleMatchCtx,
   nowMs: number,
-): Promise<{ effective: ReturnType<typeof evaluateEffectiveRights>; currentRevisionIds: string[] }> {
+  lockRevisions = false,
+) {
   const artifactCache = new Map<string, { id: string; sourceId: number; parentArtifactId: string | null } | null>()
   const relParentsCache = new Map<string, string[]>()
   const loadArtifactsBatch = async (ids: string[]) => {
@@ -243,6 +244,15 @@ export async function resolveCurrentRights(
 
   const sourceIds = [...sourceNodeIds]
   const artifactIds = [...artifactNodeIds]
+  if (lockRevisions) {
+    // 新規の個別ルールも含め、登録側と同じキーで入力の全系譜を保護する。
+    const scopes = [...sourceIds.map(id => `rights:${id}:-`), ...artifactIds.map(id =>
+      `rights:${artifactCache.get(id)!.sourceId}:${id}`,
+    )].sort()
+    for (const scope of scopes) {
+      await queryable.query('select pg_advisory_xact_lock_shared(73970, hashtext($1))', [scope])
+    }
+  }
   const revRows = (await queryable.query(
     `select id, source_id, artifact_id, rules, evidence, content_sha256
      from siso.rights_rule_revisions
@@ -280,13 +290,14 @@ export async function resolveCurrentRights(
     existingEvidence = new Set(evRows.map(r => r.id))
   }
 
+  const evaluatedAt = lockRevisions ? Date.now() : nowMs
   const effective = evaluateEffectiveRights(
     { revisions: latestRevisions, cycleNodes: [...cycleNodes], missingParents: [...missingParents], graphInvalid },
     ctx,
-    nowMs,
+    evaluatedAt,
     id => existingEvidence.has(id),
   )
-  return { effective, currentRevisionIds: [...new Set(latestRevisions.map(r => r.id))].sort() }
+  return { effective, currentRevisionIds: [...new Set(latestRevisions.map(r => r.id))].sort(), latestRevisions, evaluatedAt }
 }
 
 // owner 限定の権利ルール版登録（DBの最新 role/stopped を FOR SHARE ロック下で確認。直接UPDATEは行わず新版を追記する）

@@ -71,21 +71,19 @@ async function canTranslate(tx: PoolClient, sourceId: number, actorId: string) {
   return canEditRevision(actor, source.visibility)
 }
 
-async function translationRights(tx: PoolClient, sourceId: number, artifactId: string) {
+async function translationRights(tx: PoolClient, sourceId: number, artifactId: string, lockRevisions = false) {
   const now = Date.now()
-  const { effective, currentRevisionIds } = await resolveCurrentRights(tx, sourceId, [artifactId], mockRights, now)
+  const { effective, currentRevisionIds, latestRevisions, evaluatedAt } =
+    await resolveCurrentRights(tx, sourceId, [artifactId], mockRights, now, lockRevisions)
   if (effective.effect !== 'permit' || effective.graphInvalid) return null
-  const rows = (await tx.query<{ source_id: number; rules: Parameters<typeof ruleMatches>[0][] }>(
-    'select source_id,rules from siso.rights_rule_revisions where id=any($1::uuid[])',
-    [currentRevisionIds],
-  )).rows
+  const rows = latestRevisions.map(row => ({ ...row, rules: row.rules as Parameters<typeof ruleMatches>[0][] }))
   // モックで充足を確認できる条件だけを受け付ける。
-  if (rows.some(({ rules }) => rules.some(rule => ruleMatches(rule, mockRights, now) === true &&
+  if (rows.some(({ rules }) => rules.some(rule => ruleMatches(rule, mockRights, evaluatedAt) === true &&
     rule.constraints?.some(condition => !['zero-data-retention', 'no-model-training'].includes((condition as { type: string }).type)),
   ))) return null
   return rows.some(({ source_id, rules }) => source_id === sourceId && rules.some(rule =>
     rule.effect === 'permit' && rule.purposes?.includes('translation')
-    && rule.providerIds?.includes(model) && ruleMatches(rule, mockRights, now) === true,
+    && rule.providerIds?.includes(model) && ruleMatches(rule, mockRights, evaluatedAt) === true,
   )) ? currentRevisionIds.sort() : null
 }
 
@@ -155,6 +153,23 @@ export async function cancelTranslation(pool: Pool, runId: string) {
   })
 }
 
+export async function recoverExhaustedTranslations(pool: Pool) {
+  const candidates = await pool.query<{ run_id: string }>('select run_id from siso.exhausted_translation_runs()')
+  let recovered = 0
+  for (const { run_id: runId } of candidates.rows) {
+    const changed = await withTx(pool, async tx => {
+      const run = await lockRun(tx, runId)
+      if (run?.status !== 'running') return false
+      const exhausted = await tx.query('select run_id from siso.exhausted_translation_runs($1)', [runId])
+      if (!exhausted.rowCount) return false
+      await failRun(tx, runId, 'retry_exhausted')
+      return true
+    })
+    if (changed) recovered++
+  }
+  return recovered
+}
+
 async function checkInput(tx: PoolClient, run: Run) {
   if (!translationMockEnabled() || !await canTranslate(tx, run.source_id, run.created_by)) return null
   const pinned = pinnedSchema.safeParse(JSON.parse(run.result))
@@ -220,8 +235,31 @@ export async function processTranslation(pool: Pool, runId: string, invoke: Mock
       return
     }
     const { input, pinned, rights } = checked
+    const payload = { target: input.target, before: input.before, after: input.after, instruction }
+    const contextHash = canonicalDigest({
+      purpose: mockRights.purpose, model, sourceId: run.source_id, version: input.version,
+      pinned, rights, payloadHash: canonicalDigest(payload),
+    })
+    // 確定済みの準備Attemptに判定を関連付ける。純粋なモックの最終判定と成果は同じTxで確定する。
+    await tx.query('savepoint translation_dispatch')
+    await tx.query(
+      `insert into siso.transfer_decisions (run_id,attempt_id,stage,allowed,reason_codes,policy_version,context_sha256)
+       values ($1,$2,'dispatch',true,'["ALLOWED"]'::jsonb,'translation-mock-v1',$3)`,
+      [runId, attempt.id, contextHash],
+    )
+    const finalRights = await translationRights(tx, run.source_id, pinned.artifactId, true)
+    if (!finalRights || JSON.stringify(finalRights) !== JSON.stringify(rights)) {
+      await tx.query('rollback to savepoint translation_dispatch')
+      await tx.query(
+        `insert into siso.transfer_decisions (run_id,attempt_id,stage,allowed,reason_codes,policy_version,context_sha256)
+         values ($1,$2,'dispatch',false,'["RIGHTS_CHANGED_OR_DENIED"]'::jsonb,'translation-mock-v1',$3)`,
+        [runId, attempt.id, contextHash],
+      )
+      await failRun(tx, runId, 'dispatch_denied')
+      return
+    }
     // 同一プロセス内の純粋なモックだけを呼ぶ。DB確定前の停止後も副作用なしで再計算できる。
-    const output = resultSchema.safeParse(invoke({ target: input.target, before: input.before, after: input.after, instruction }))
+    const output = resultSchema.safeParse(invoke(payload))
     if (!output.success) {
       await failRun(tx, runId, 'mock_input_unsupported')
       return

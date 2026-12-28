@@ -65,4 +65,34 @@ $$;
 REVOKE ALL ON FUNCTION siso.register_translation_job(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION siso.register_translation_job(uuid) TO siso_app;
 
+-- Graphile Worker 0.18.1 のJob取得条件と照合する。期限切れロックの解除はGraphileに委ねる。
+CREATE OR REPLACE FUNCTION siso.exhausted_translation_runs(target_run uuid DEFAULT NULL)
+RETURNS TABLE (run_id uuid)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT r.id
+  FROM graphile_worker._private_jobs j
+  JOIN graphile_worker._private_tasks t ON t.id = j.task_id
+  JOIN siso.runs r ON j.key = 'translation:' || r.id::text
+  WHERE t.identifier = 'translation:run'
+    AND (target_run IS NULL OR r.id = target_run)
+    AND r.kind = 'translate' AND r.status = 'running'
+    AND j.payload->>'runId' = r.id::text
+    AND j.attempts >= j.max_attempts AND j.locked_at IS NULL AND j.locked_by IS NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM graphile_worker._private_jobs other
+      WHERE other.task_id = j.task_id AND other.id <> j.id
+        AND other.payload->>'runId' = r.id::text
+        AND (other.attempts < other.max_attempts OR other.locked_at IS NOT NULL OR other.locked_by IS NOT NULL)
+    )
+  ORDER BY j.id
+  LIMIT 50
+  FOR UPDATE OF j SKIP LOCKED;
+$$;
+
+REVOKE ALL ON FUNCTION siso.exhausted_translation_runs(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION siso.exhausted_translation_runs(uuid) TO siso_app;
+
 COMMIT;
