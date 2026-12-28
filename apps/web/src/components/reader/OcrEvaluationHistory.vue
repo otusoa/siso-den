@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { FetchError, ofetch } from 'ofetch'
+import { MOCK_EVALUATION_BANNER, classifyEvaluationOrigin } from '../../utils/phase-a-safety'
 import { StepperItem, StepperRoot, StepperTitle, StepperTrigger } from 'reka-ui'
 import {
   evaluationArtifactDetailDtoSchema, evaluationHistoryDtoSchema, evaluationReviewDtoSchema, recordEvaluationReviewRequestSchema,
@@ -38,8 +39,6 @@ const statusLabel = {
 const issueLabel = { omission: '欠落', substitution: '置換', insertion: '挿入', annotation: '注釈', layout: 'レイアウト' }
 const judgmentLabel = { confirmed: '確認', held: '保留', dismissed: '却下' }
 const reviewStatusLabel = { ...judgmentLabel, confirmed: '確認済み' }
-const reviewJudgment = ref<RecordEvaluationReviewRequest['judgment']>()
-const evidence = ref('')
 const savingReview = ref(false)
 const reviewMessages = ref(new Map<string, string>())
 type PendingReview = {
@@ -51,6 +50,30 @@ const pendingReviews = ref(new Map<string, PendingReview>())
 const artifactId = computed(() => detail.value?.artifact.id)
 const pendingReview = computed(() => artifactId.value ? pendingReviews.value.get(artifactId.value) : undefined)
 const reviewMessage = computed(() => artifactId.value ? reviewMessages.value.get(artifactId.value) : undefined)
+// A-2: 所見ごとに入力途中の判断・根拠を保持し、別所見へ切り替えても消えないようにする。
+// APIや保存契約は変えず、このコンポーネント内の下書きにのみ保持する。
+type ReviewDraft = { judgment?: RecordEvaluationReviewRequest['judgment']; evidence: string }
+const reviewDrafts = reactive(new Map<string, ReviewDraft>())
+function reviewDraftKey(id: string, regionId: string, findingId: string) {
+  return `${id}:${regionId}:${findingId}`
+}
+function currentReviewDraft(): ReviewDraft {
+  const key = reviewTarget.value
+  let draft = reviewDrafts.get(key)
+  if (!draft) {
+    draft = { evidence: '' }
+    reviewDrafts.set(key, draft)
+  }
+  return draft
+}
+const reviewJudgment = computed<RecordEvaluationReviewRequest['judgment'] | undefined>({
+  get: () => reviewDrafts.get(reviewTarget.value)?.judgment,
+  set: (value) => { currentReviewDraft().judgment = value },
+})
+const evidence = computed<string>({
+  get: () => reviewDrafts.get(reviewTarget.value)?.evidence ?? '',
+  set: (value) => { currentReviewDraft().evidence = value },
+})
 const reviewTarget = computed(() => JSON.stringify([artifactId.value, selectedFinding.value?.regionId, selectedFinding.value?.id]))
 const reviewInput = computed(() => recordEvaluationReviewRequestSchema.safeParse({
   regionId: selectedFinding.value?.regionId,
@@ -58,10 +81,24 @@ const reviewInput = computed(() => recordEvaluationReviewRequestSchema.safeParse
   judgment: reviewJudgment.value,
   evidence: evidence.value,
 }))
-watch(reviewTarget, () => {
-  reviewJudgment.value = undefined
-  evidence.value = ''
-}, { flush: 'sync' })
+
+// A-3: 履歴のRun情報と公開ManifestのpromptVersionという既存の信頼できる値だけでモックを判定する。
+// 両方が非モックと確認できる場合以外（判定できない場合を含む）は候補転記を禁止する。
+function originFor(promptVersion: string | null | undefined, model: string | null | undefined) {
+  return classifyEvaluationOrigin({ promptVersion, model })
+}
+const origin = computed(() => originFor(
+  detail.value?.manifest.promptVersion ?? selectedRun.value?.promptVersion,
+  selectedRun.value?.model,
+))
+const canTransferFromResult = computed(() => origin.value.canTransferCandidates)
+function runIsMock(run: { promptVersion: string | null; model: string | null }) {
+  return originFor(run.promptVersion, run.model).isMock
+}
+function requestTransfer(candidate: string) {
+  if (!props.canReview || !canTransferFromResult.value || !candidate.length) return
+  emit('transfer', candidate)
+}
 const regionLabel: Record<string, string> = { evaluated: '評価済み', not_run: '未実行', invalid_response: '不正応答' }
 const formatTime = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'short', timeStyle: 'medium' }).format
 
@@ -94,12 +131,11 @@ async function reconcileReview(id: string, pending: PendingReview) {
       : row.isOwn && !pending.previousIds.has(row.id)
         && row.regionId === pending.request.regionId && row.findingId === pending.request.findingId
         && row.judgment === pending.request.judgment && row.evidence === pending.request.evidence)
+    if (match) {
+      // 実際に保存が確認できた下書きだけを破棄する（別の所見の下書きには触れない）
+      reviewDrafts.delete(reviewDraftKey(id, pending.request.regionId, pending.request.findingId))
+    }
     if (artifactId.value === id) {
-      if (match && selectedFinding.value?.regionId === pending.request.regionId
-        && selectedFinding.value.id === pending.request.findingId) {
-        reviewJudgment.value = undefined
-        evidence.value = ''
-      }
       // 所見の参照を維持し、履歴だけを更新する。
       detail.value = { ...detail.value!, reviews: updated.reviews }
     }
@@ -178,7 +214,7 @@ watch([detail, findings, selectedFinding], () => emit('overlay', detail.value?.m
 function selectFromImage(finding: EvaluationFindingEntry) {
   selectedFinding.value = findings.value.find(row => row.id === finding.id && row.regionId === finding.regionId)
 }
-defineExpose({ selectFromImage })
+defineExpose({ selectFromImage, canTransferFromResult })
 
 watch(refresh, async (_, __, onCleanup) => {
   const request = new AbortController()
@@ -235,7 +271,7 @@ watch([() => selectedRun.value?.artifactId, retryDetail], async ([id], _, onClea
       >
         <StepperItem v-for="(run, index) in history" :key="run.id" :step="index + 1">
           <StepperTrigger class="step">
-            <StepperTitle>{{ index === 0 ? '最新 · ' : '' }}{{ formatTime(new Date(run.createdAt)) }} · {{ statusLabel[run.status] }}</StepperTitle>
+            <StepperTitle><span v-if="runIsMock(run)" class="mock-tag">モック</span>{{ index === 0 ? '最新 · ' : '' }}{{ formatTime(new Date(run.createdAt)) }} · {{ statusLabel[run.status] }}</StepperTitle>
           </StepperTrigger>
         </StepperItem>
       </StepperRoot>
@@ -244,6 +280,7 @@ watch([() => selectedRun.value?.artifactId, retryDetail], async ([id], _, onClea
         <span v-if="selectedRun.lastAttemptAt"> · 最終試行 {{ formatTime(new Date(selectedRun.lastAttemptAt)) }}</span>
         · モデル {{ selectedRun.model ?? '記録なし' }} · プロンプト {{ selectedRun.promptVersion ?? '記録なし' }}
       </p>
+      <p v-if="runIsMock(selectedRun)" class="mock-banner" data-testid="mock-run-banner" role="status">{{ MOCK_EVALUATION_BANNER }}</p>
       <p v-if="selectedRun.failureCode">結果コード {{ selectedRun.failureCode }}</p>
       <p v-if="!selectedRun.artifactId" role="status">表示できる評価結果はありません。</p>
       <p v-else-if="detailState === 'loading'" role="status">所見を読み込み中です。</p>
@@ -252,6 +289,8 @@ watch([() => selectedRun.value?.artifactId, retryDetail], async ([id], _, onClea
         <button type="button" @click="retryDetail++">評価結果を再取得</button>
       </div>
       <template v-else-if="detail">
+        <p v-if="origin.kind === 'mock'" class="mock-banner" data-testid="mock-detail-banner">{{ origin.label }}</p>
+        <p v-else-if="origin.kind === 'unverified' && detail.findings.some(f => f.candidates?.length)" class="unverified-banner" data-testid="unverified-detail-banner">{{ origin.label }}</p>
         <p>評価済み {{ detail.coverage.evaluated }} / {{ detail.coverage.targeted }} 領域 · 判読不能を含む {{ detail.coverage.unreadable }} · 未実行 {{ detail.coverage.notRun }} · 不正応答 {{ detail.coverage.invalid }}</p>
         <details v-if="detail.coverage.notRun || detail.coverage.invalid">
           <summary>所見を取得できなかった領域</summary>
@@ -301,13 +340,20 @@ watch([() => selectedRun.value?.artifactId, retryDetail], async ([id], _, onClea
               <dt>AIの根拠</dt><dd class="verbatim">{{ selectedFinding.evidence }}</dd>
               <dt>AIの読み候補</dt>
               <dd v-if="selectedFinding.candidates?.length">
-                <p v-if="canReview">校訂欄で転記先を選んでから、候補を押してください。</p>
+                <p v-if="canReview && canTransferFromResult">校訂欄で転記先を選んでから、候補を押してください。</p>
+                <p v-else-if="canReview && !canTransferFromResult" class="candidate-block-reason" data-testid="candidate-block-reason">
+                  {{ origin.candidateBlockReason }}
+                </p>
                 <ul>
                   <li v-for="(candidate, index) in selectedFinding.candidates" :key="index">
-                    <button v-if="canReview && candidate.length" type="button" class="verbatim" :aria-label="`校訂欄に転記：${candidate}`" @click="emit('transfer', candidate)">
+                    <button
+                      v-if="canReview && candidate.length && canTransferFromResult"
+                      type="button" class="verbatim candidate-transfer-button" :data-testid="`candidate-transfer-${index}`"
+                      :aria-label="`校訂欄に転記：${candidate}`" @click="requestTransfer(candidate)"
+                    >
                       {{ candidate }}
                     </button>
-                    <span v-else class="verbatim">{{ candidate }}</span>
+                    <span v-else class="verbatim candidate-blocked" data-testid="candidate-blocked">{{ candidate }}</span>
                   </li>
                 </ul>
               </dd>
@@ -364,6 +410,9 @@ button { border: 1px solid #cdbda8; padding: 0.35rem 0.6rem; border-radius: 0.3r
 .findings > ul { list-style: none; margin: 0; padding: 0.2rem; max-height: 15rem; overflow: auto; }
 .findings > ul button { width: 100%; text-align: start; margin-block-end: 0.25rem; }
 .excerpt { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mock-banner { border: 1px solid #9c5a24; background: #fbeed9; color: #5b3416; padding: 0.5rem 0.7rem; border-radius: 0.3rem; font-weight: 700; }
+.mock-tag { display: inline-block; margin-inline-end: 0.35rem; padding: 0 0.35rem; border: 1px solid #9c5a24; border-radius: 0.25rem; font-size: 0.8em; font-weight: 700; }
+.candidate-block-reason { font-weight: 600; }
 .verbatim { white-space: pre-wrap; overflow-wrap: anywhere; }
 dd { margin: 0 0 0.55rem; }
 dt { font-weight: 600; }

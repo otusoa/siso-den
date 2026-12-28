@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { FetchError, ofetch } from 'ofetch'
 import { CollapsibleContent, CollapsibleRoot, CollapsibleTrigger } from 'reka-ui'
 import {
@@ -15,6 +15,7 @@ import OcrEvaluationHistory from '../components/reader/OcrEvaluationHistory.vue'
 import OcrOriginalViewer from '../components/reader/OcrOriginalViewer.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { computeGraphemeDiff } from '../utils/grapheme-diff'
+import { buildRouteSeriesQuery, resolveRevisionSaveBase, routeSeriesChanged } from '../utils/phase-a-safety'
 
 type LeftView = 'ocr' | 'image' | 'xml' | 'revision'
 
@@ -40,6 +41,8 @@ const draftMarks = ref<EditorialMark[]>([])
 const lastSavedText = ref('')
 const lastSavedMarksKey = ref('[]')
 const editorBaseVersionId = ref<string | null>(null)
+// エディタに実際に読み込まれている基礎ALTOのID。URLの artifact と一致するときだけ保存を許可する（A-1）。
+const editorBaseArtifactId = ref('')
 const typesetEditor = ref<InstanceType<typeof OcrTypesetEditor>>()
 const draftMarksKey = computed(() => JSON.stringify(draftMarks.value))
 const dirty = computed(() => draftText.value !== lastSavedText.value || draftMarksKey.value !== lastSavedMarksKey.value)
@@ -93,6 +96,13 @@ const compareItems = ref<ArtifactDto[]>([])
 const compareError = ref('')
 const referenceRevision = ref<ArtifactDto>()
 const pendingSwitch = ref<{ sourceId: number, baseId?: string } | null>(null)
+const pendingRouteTargetFullPath = ref<string | null>(null)
+let applyingRouteSelection = false
+let allowRouteLeaveOnce = false
+const leaveConfirmOpen = ref(false)
+const pendingLeaveFullPath = ref<string | null>(null)
+const revisionCopyConfirmOpen = ref(false)
+const pendingRevisionCopyId = ref<string | null>(null)
 const previewPage = ref(1)
 const manualRegion = ref<{ kind: 'manual', page: number, rect: NonNullable<EvaluationFindingEntry['rect']> }>()
 const mobilePane = ref<'evaluation' | 'original' | 'editor'>('evaluation')
@@ -313,7 +323,8 @@ async function resetEditorForSeries() {
   compareItems.value = []
   compareIds.value = []
   const base = selectedBase.value
-  if (!base || !detail.value) return
+  if (!base || !detail.value) { editorBaseArtifactId.value = ''; return }
+  editorBaseArtifactId.value = base.id
   leftView.value = base.originalFileId ? 'image' : 'ocr'
   previewPage.value = previewPages.value[0] ?? 1
 
@@ -361,26 +372,49 @@ async function loadInitial() {
   }
 }
 
-// URLの id / artifact の変化に追従しつつ、未保存の変更がある場合は切り替え前に確認する
+// URLの id / artifact が変わるとき、未保存の変更があるならURLを変える前にナビゲーション自体をキャンセルする（A-1・A-2）。
+// これによりブラウザの戻る・進むでも、履歴エントリを壊さずURL＝エディタの系列一致を保つ。
+onBeforeRouteUpdate((to, from) => {
+  if (!routeSeriesChanged(to.query, from.query)) return true
+  if (!dirty.value) return true
+  pendingSwitch.value = {
+    sourceId: typeof to.query.id === 'string' ? Number(to.query.id) : NaN,
+    baseId: typeof to.query.artifact === 'string' ? to.query.artifact : undefined,
+  }
+  pendingRouteTargetFullPath.value = to.fullPath
+  return false
+})
+
+// 原文閲覧への移動・グローバルナビゲーションなど、/ocr-review から別画面へ離れる場合も未保存本文を守る（A-2）。
+onBeforeRouteLeave((to) => {
+  if (!dirty.value || allowRouteLeaveOnce) {
+    allowRouteLeaveOnce = false
+    return true
+  }
+  pendingLeaveFullPath.value = to.fullPath
+  leaveConfirmOpen.value = true
+  return false
+})
+
 watch([() => route.query.id, () => route.query.artifact], async ([newSourceId, newBaseId], [oldSourceId, oldBaseId]) => {
-  if (state.value !== 'ready') return
-  if (newSourceId === oldSourceId && newBaseId === oldBaseId) return
-  const targetId = typeof newSourceId === 'string' ? Number(newSourceId) : NaN
-  const targetBase = typeof newBaseId === 'string' ? newBaseId : undefined
+  if (state.value !== 'ready' || applyingRouteSelection) return
+  if (!routeSeriesChanged({ id: newSourceId, artifact: newBaseId }, { id: oldSourceId, artifact: oldBaseId })) return
   if (dirty.value) {
-    pendingSwitch.value = { sourceId: targetId, baseId: targetBase }
-    // 一旦前のURLに戻して編集内容を守る
-    await router.replace({ path: '/ocr-review', query: {
-      ...(sourceId.value ? { id: String(sourceId.value) } : {}),
-      ...(selectedBaseId.value ? { artifact: selectedBaseId.value } : {}),
-    } })
+    // 防衛経路: 万一ガードを通ってURLが変わった場合でも、復元先は必ず watch が受け取った変更前の oldSourceId / oldBaseId を使う。
+    // （sourceId.value や selectedBaseId.value は変更後の route.query から計算されるため復元先に使ってはいけない）
+    pendingSwitch.value = { sourceId: Number(newSourceId), baseId: newBaseId as string | undefined }
+    pendingRouteTargetFullPath.value = route.fullPath
+    await router.replace({ path: route.path, query: buildRouteSeriesQuery(oldSourceId, oldBaseId) })
     return
   }
   await applyRouteSelection()
 }, { flush: 'post' })
 
 async function applyRouteSelection() {
+  if (applyingRouteSelection) return
+  applyingRouteSelection = true
   pendingSwitch.value = null
+  pendingRouteTargetFullPath.value = null
   state.value = 'loading'
   try {
     await loadSources()
@@ -393,6 +427,8 @@ async function applyRouteSelection() {
   } catch (error) {
     if (await redirectIfUnauthorized(error)) return
     state.value = 'error'
+  } finally {
+    applyingRouteSelection = false
   }
 }
 
@@ -403,13 +439,17 @@ function confirmDiscardSwitch() {
 }
 
 function cancelDiscardSwitch() {
+  // URLは変更前（＝エディタの系列）のままなので、状態をクリアするだけでURLとエディタが一致する
   pendingSwitch.value = null
+  pendingRouteTargetFullPath.value = null
 }
 
 async function selectBaseArtifact(id: string) {
   if (id === selectedBaseId.value) return
   if (dirty.value) {
+    const targetQuery = { id: String(sourceId.value), artifact: id }
     pendingSwitch.value = { sourceId: sourceId.value ?? 0, baseId: id }
+    pendingRouteTargetFullPath.value = `/ocr-review?${new URLSearchParams(targetQuery).toString()}`
     return
   }
   await router.push({ path: '/ocr-review', query: { id: sourceId.value, artifact: id } })
@@ -418,10 +458,26 @@ async function selectBaseArtifact(id: string) {
 async function confirmPendingSwitch() {
   const target = pendingSwitch.value
   if (!target) return
+  const fullPath = pendingRouteTargetFullPath.value
+    ?? `/ocr-review?${new URLSearchParams({ id: String(target.sourceId), ...(target.baseId ? { artifact: target.baseId } : {}) }).toString()}`
   lastSavedText.value = draftText.value
   lastSavedMarksKey.value = draftMarksKey.value
   pendingSwitch.value = null
-  await router.push({ path: '/ocr-review', query: { id: target.sourceId, artifact: target.baseId } })
+  pendingRouteTargetFullPath.value = null
+  if (route.fullPath === fullPath) {
+    await applyRouteSelection()
+    return
+  }
+  await router.push(fullPath)
+}
+
+async function confirmLeave() {
+  const target = pendingLeaveFullPath.value
+  leaveConfirmOpen.value = false
+  pendingLeaveFullPath.value = null
+  if (!target) return
+  allowRouteLeaveOnce = true
+  await router.push(target)
 }
 
 function toggleCompare(id: string) {
@@ -491,7 +547,24 @@ function restoreFocusAfterCopy(event: Event) {
   focusEditorAfterCopy = false
 }
 
-async function copyRevisionToEditor(id: string) {
+function requestCopyRevisionToEditor(id: string) {
+  saveError.value = ''
+  if (dirty.value) {
+    pendingRevisionCopyId.value = id
+    revisionCopyConfirmOpen.value = true
+    return
+  }
+  void applyRevisionCopyToEditor(id)
+}
+
+async function confirmCopyRevision() {
+  const id = pendingRevisionCopyId.value
+  revisionCopyConfirmOpen.value = false
+  pendingRevisionCopyId.value = null
+  if (id) await applyRevisionCopyToEditor(id)
+}
+
+async function applyRevisionCopyToEditor(id: string) {
   saveError.value = ''
   try {
     const raw = await ofetch(`/api/artifacts/${id}`, { retry: 0, signal: page.signal })
@@ -515,6 +588,11 @@ function selectAdoptCandidate(id: string) {
 
 async function transferCandidate(candidate: string) {
   if (!canEditOnSource.value || saving.value) return
+  // 評価コンポーネント側のボタン制御とは別に、受け手側でも非モックが確認できるまで転記を拒否する（A-3）
+  if (evaluationHistory.value?.canTransferFromResult !== true) {
+    transferMessage.value = 'モック評価または出所を確認できない評価の候補は校訂欄へ転記できません。'
+    return
+  }
   const result = typesetEditor.value?.transferCandidate(candidate)
   if (!result || 'error' in result) {
     transferMessage.value = result?.error ?? '校訂欄を開いて転記先を選択してください。'
@@ -531,13 +609,21 @@ async function transferCandidate(candidate: string) {
 }
 
 async function saveRevision() {
-  if (!selectedBaseId.value || saving.value || !canEditOnSource.value) return
+  if (saving.value || !canEditOnSource.value) return
+  const saveTarget = resolveRevisionSaveBase({
+    editorBaseArtifactId: editorBaseArtifactId.value,
+    routeBaseArtifactId: selectedBaseId.value,
+  })
+  if (!saveTarget.ok) {
+    saveError.value = saveTarget.reason
+    return
+  }
   saving.value = true
   saveError.value = ''
   saveMessage.value = ''
   conflictHeadId.value = null
   try {
-    const raw = await ofetch(`/api/artifacts/${selectedBaseId.value}/revisions`, {
+    const raw = await ofetch(`/api/artifacts/${saveTarget.targetBaseArtifactId}/revisions`, {
       method: 'POST',
       retry: 0,
       signal: page.signal,
@@ -639,8 +725,19 @@ function changePreviewPage(delta: number) {
   }
 }
 
+// ブラウザの再読み込み・タブを閉じる操作にも未保存警告を出す（A-2）
+function handleBeforeUnload(event: BeforeUnloadEvent) {
+  if (!dirty.value) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+
 onMounted(loadInitial)
-onBeforeUnmount(() => page.abort())
+onMounted(() => window.addEventListener('beforeunload', handleBeforeUnload))
+onBeforeUnmount(() => {
+  window.removeEventListener('beforeunload', handleBeforeUnload)
+  page.abort()
+})
 </script>
 
 <template>
@@ -764,7 +861,7 @@ onBeforeUnmount(() => page.abort())
                 </span>
                 <span class="flex flex-wrap gap-2">
                   <button type="button" @click="showRevisionOnLeft(v.id)">参照欄に表示</button>
-                  <button v-if="canEditOnSource" type="button" @click="copyRevisionToEditor(v.id)">編集欄に写す</button>
+                  <button v-if="canEditOnSource" type="button" @click="requestCopyRevisionToEditor(v.id)">編集欄に写す</button>
                   <button v-if="!v.adopted" type="button" @click="selectAdoptCandidate(v.id); showAdoptConfirm = true">{{ v.isHead ? 'この版を採用へ進める' : 'この版を採用候補にする' }}</button>
                 </span>
               </li>
@@ -967,6 +1064,20 @@ onBeforeUnmount(() => page.abort())
         </template>
       </template>
     </template>
+    <ConfirmDialog
+      v-model:open="leaveConfirmOpen"
+      title="未保存の編集を破棄して移動しますか？"
+      description="校訂欄の本文または注釈に未保存の変更があります。このまま移動すると、保存されていない編集内容は失われます（すでに保存した校訂版は履歴に残っています）。"
+      confirm-label="変更を破棄して移動する"
+      @confirm="confirmLeave"
+    />
+    <ConfirmDialog
+      v-model:open="revisionCopyConfirmOpen"
+      title="未保存の編集を上書きしますか？"
+      description="校訂欄には未保存の変更があります。選んだ校訂版を編集欄に写すと、現在の未保存の変更は失われます。"
+      confirm-label="未保存の変更を置き換える"
+      @confirm="confirmCopyRevision"
+    />
   </main>
 </template>
 
