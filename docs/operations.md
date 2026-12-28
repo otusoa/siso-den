@@ -61,6 +61,7 @@ Run IDを起点にRun・Attempt・ArtifactとGraphile Jobを確認します。�
 | `SISO_OCR_DEVICE`、`SISO_OCR_PAGE_TIMEOUT_MS` | 任意・`auto`、180000 | Workerの `auto` / `cpu` / `cuda`、ページ単位の制限時間（ミリ秒） |
 | `SISO_ALTO_XSD`、`SISO_XLINK_XSD` | 任意・`.data/xsd/alto-4-4.xsd`、`.data/xsd/xlink.xsd` | Workerのスキーマ検証 |
 | `SISO_TRANSLATION_MOCK_ENABLED` | 検証時に `true`・無効 | WebとWorkerの翻訳モックを有効化 |
+| `SISO_TRANSLATION_PROVIDER` | `local_mock`・`local_mock` | 翻訳Adapterの選択。同じ値をWebとWorkerで使用。他の値は拒否 |
 | `SISO_TRANSLATION_MOCK_BUDGET_ID` | 翻訳モック実行時必須・なし | Workerの専用予算UUID。行のラベルは `translation:mock:budget` |
 | `SISO_EVALUATION_MOCK_ENABLED`、`SISO_EVALUATION_MOCK_COST_CENTS` | 任意・無効、1 | C1評価モックの有効化（`true`）と模擬費用 |
 | `SISO_C1_EVALUATION_BUDGET_ID` | C1評価受付に必須・なし | C1評価APIが参照する予算行UUID。行のラベルは `c1:evaluation:budget` |

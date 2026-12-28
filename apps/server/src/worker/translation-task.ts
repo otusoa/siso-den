@@ -3,18 +3,19 @@ import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
 import { canEditRevision, type Actor } from '../auth/auth.ts'
 import { getReservationForRun, linkAttemptToReservationInTx, lockBudgetAccount, reserveInTx, transitionCostInTx } from '../c2/budget-ledger.ts'
-import { canonicalDigest, sha256Bytes } from '../c2/canon.ts'
+import { canonicalDigest, sha256Bytes, sha256Hex } from '../c2/canon.ts'
 import { resolveCurrentRights, ruleMatches } from '../c2/rights.ts'
 import { withTx } from '../c2/tx.ts'
+import { usdToReservedCents } from '../evaluation/providers/common.ts'
+import {
+  readTranslationOutput, selectTranslationProvider, translationProviderRequest,
+  translationSettings, type TranslationMock,
+} from '../evaluation/providers/translation.ts'
 
-const model = 'local-translation-mock-v1'
 const budgetLabel = 'translation:mock:budget'
 const promptVersion = 'modern-ja-v1'
 const instruction = '対象段落だけを標準的で中立的な現代日本語に訳す。前後は補助文脈。原意を優先し、原文にない情報を加えず、曖昧さと複数解釈を保つ。神名・教義用語・歴史的概念は必要に応じて原語を保つ。'
-const mockRights = {
-  purpose: 'translation', profileKey: model, finalProviderId: model, gatewayId: 'none',
-  modelId: model, processingRegions: [], retentionPolicy: 'zero-retention', trainingPolicy: 'not-used',
-}
+type TranslationProvider = NonNullable<ReturnType<typeof selectTranslationProvider>>
 
 export const translationRequest = z.strictObject({
   artifactId: z.uuid(),
@@ -25,14 +26,16 @@ type Request = z.infer<typeof translationRequest>
 type Visibility = 'member' | 'researcher' | 'owner'
 const pinnedSchema = translationRequest.extend({
   inputHash: z.string().regex(/^[a-f0-9]{64}$/),
-  model: z.literal(model),
+  model: z.string().min(1),
   promptVersion: z.literal(promptVersion),
   promptHash: z.string(),
+  providerId: z.string().min(1).optional(),
+  settings: translationProviderRequest.shape.settings.optional(),
 })
 type Pinned = z.infer<typeof pinnedSchema>
 
 export function translationMockEnabled() {
-  return process.env.SISO_TRANSLATION_MOCK_ENABLED === 'true'
+  return selectTranslationProvider() !== null
 }
 
 export function translationParagraphs(text: string) {
@@ -71,31 +74,37 @@ async function canTranslate(tx: PoolClient, sourceId: number, actorId: string) {
   return canEditRevision(actor, source.visibility)
 }
 
-async function translationRights(tx: PoolClient, sourceId: number, artifactId: string, lockRevisions = false) {
+async function translationRights(tx: PoolClient, sourceId: number, artifactId: string, provider: TranslationProvider, lockRevisions = false) {
   const now = Date.now()
+  const context = {
+    purpose: 'translation', profileKey: provider.id, finalProviderId: provider.id, modelId: provider.modelId,
+    gatewayId: 'none', processingRegions: [], retentionPolicy: 'zero-retention', trainingPolicy: 'not-used',
+  }
   const { effective, currentRevisionIds, latestRevisions, evaluatedAt } =
-    await resolveCurrentRights(tx, sourceId, [artifactId], mockRights, now, lockRevisions)
+    await resolveCurrentRights(tx, sourceId, [artifactId], context, now, lockRevisions)
   if (effective.effect !== 'permit' || effective.graphInvalid) return null
   const rows = latestRevisions.map(row => ({ ...row, rules: row.rules as Parameters<typeof ruleMatches>[0][] }))
   // モックで充足を確認できる条件だけを受け付ける。
-  if (rows.some(({ rules }) => rules.some(rule => ruleMatches(rule, mockRights, evaluatedAt) === true &&
+  if (rows.some(({ rules }) => rules.some(rule => ruleMatches(rule, context, evaluatedAt) === true &&
     rule.constraints?.some(condition => !['zero-data-retention', 'no-model-training'].includes((condition as { type: string }).type)),
   ))) return null
   return rows.some(({ source_id, rules }) => source_id === sourceId && rules.some(rule =>
     rule.effect === 'permit' && rule.purposes?.includes('translation')
-    && rule.providerIds?.includes(model) && ruleMatches(rule, mockRights, evaluatedAt) === true,
+    && rule.providerIds?.includes(provider.id) && ruleMatches(rule, context, evaluatedAt) === true,
   )) ? currentRevisionIds.sort() : null
 }
 
 export async function enqueueTranslation(pool: Pool, sourceId: number, actorId: string, request: Request) {
   return withTx(pool, async tx => {
     if (!await canTranslate(tx, sourceId, actorId)) return { error: 'FORBIDDEN', status: 403 } as const
-    if (!translationMockEnabled()) return { error: 'MOCK_DISABLED', status: 503 } as const
+    const provider = selectTranslationProvider()
+    if (!provider) return { error: 'MOCK_DISABLED', status: 503 } as const
     const input = await readInput(tx, sourceId, request, true)
     if (!input) return { error: 'INPUT_NOT_FOUND', status: 404 } as const
-    if (!await translationRights(tx, sourceId, request.artifactId)) return { error: 'TRANSLATION_NOT_PERMITTED', status: 403 } as const
+    if (!await translationRights(tx, sourceId, request.artifactId, provider)) return { error: 'TRANSLATION_NOT_PERMITTED', status: 403 } as const
     const pinned: Pinned = {
-      ...request, inputHash: input.inputHash, model, promptVersion, promptHash: canonicalDigest(instruction),
+      ...request, inputHash: input.inputHash, model: provider.modelId, promptVersion, promptHash: canonicalDigest(instruction),
+      providerId: provider.id, settings: translationSettings,
     }
     const { id } = (await tx.query<{ id: string }>(
       `insert into siso.runs (kind, source_id, input_version, created_by, result)
@@ -106,24 +115,6 @@ export async function enqueueTranslation(pool: Pool, sourceId: number, actorId: 
     if (!job.rows[0]?.id) throw new Error('translation_job_not_registered')
     return { id } as const
   })
-}
-
-const resultSchema = z.strictObject({
-  translation: z.string().min(1).max(8000),
-  notes: z.array(z.string()).max(20),
-  uncertainties: z.array(z.string()).max(20),
-  interpretationCautions: z.array(z.string()).max(20),
-})
-type MockInput = { target: string; before: string | null; after: string | null; instruction: string }
-type Mock = (input: MockInput) => z.infer<typeof resultSchema> | null
-const fixtures = new Map([
-  ['朝まだき、里人は川のほとりに集ひたり。', '明け方、村の人たちは川辺に集まっていた。'],
-  ['翁は、雨降らば道を改むべしと言へり。', '老人は、雨が降ったら別の道を通るべきだと言った。'],
-  ['そののち、皆おのおのの家へ帰りぬ。', 'その後、皆はそれぞれの家に帰った。'],
-])
-const translateMock: Mock = ({ target }) => {
-  const translation = fixtures.get(target)
-  return translation ? { translation, notes: [], uncertainties: [], interpretationCautions: [] } : null
 }
 
 type Run = { source_id: number; input_version: number; created_by: string; status: string; result: string }
@@ -170,22 +161,32 @@ export async function recoverExhaustedTranslations(pool: Pool) {
   return recovered
 }
 
-async function checkInput(tx: PoolClient, run: Run) {
-  if (!translationMockEnabled() || !await canTranslate(tx, run.source_id, run.created_by)) return null
+async function checkInput(tx: PoolClient, run: Run, mock?: TranslationMock) {
+  if (!await canTranslate(tx, run.source_id, run.created_by)) return null
   const pinned = pinnedSchema.safeParse(JSON.parse(run.result))
   if (!pinned.success || pinned.data.promptHash !== canonicalDigest(instruction)) return null
   const input = await readInput(tx, run.source_id, pinned.data)
   if (!input || input.inputHash !== pinned.data.inputHash || input.version !== run.input_version) return null
-  const rights = await translationRights(tx, run.source_id, pinned.data.artifactId)
-  return rights ? { pinned: pinned.data, input, rights } : null
+  const provider = selectTranslationProvider(pinned.data.model, mock)
+  if (!provider || (pinned.data.providerId && pinned.data.providerId !== provider.id)) return null
+  const request = translationProviderRequest.parse({
+    purpose: 'translation', sourceId: run.source_id, ...input, artifactId: pinned.data.artifactId,
+    paragraph: pinned.data.paragraph, mode: pinned.data.mode, instruction, promptVersion,
+    providerId: provider.id, modelId: provider.modelId, settings: pinned.data.settings ?? translationSettings,
+  })
+  const expectedBodySha256 = sha256Hex(provider.buildRequestBody({ request }))
+  const rights = await translationRights(tx, run.source_id, pinned.data.artifactId, provider)
+  if (!rights) return null
+  const preparation = { ...pinned.data, rights, providerId: provider.id, expectedBodySha256 }
+  return { pinned: pinned.data, input, rights, provider, request, expectedBodySha256, preparation }
 }
 
-export async function processTranslation(pool: Pool, runId: string, invoke: Mock = translateMock) {
+export async function processTranslation(pool: Pool, runId: string, mock?: TranslationMock, signal?: AbortSignal) {
   const prepared = await withTx(pool, async tx => {
     const run = await lockRun(tx, runId)
     if (!run || !['pending', 'running'].includes(run.status)) return false
     if (run.status === 'running') return true
-    const checked = await checkInput(tx, run)
+    const checked = await checkInput(tx, run, mock)
     if (!checked) {
       await failRun(tx, runId, 'permission_or_input_changed')
       return false
@@ -201,7 +202,7 @@ export async function processTranslation(pool: Pool, runId: string, invoke: Mock
     const attempt = (await tx.query<{ id: string }>(
       `insert into siso.attempts (run_id,seq,provider,outcome,result)
        values ($1,1,$2,'prepared',$3) returning id`,
-      [runId, model, JSON.stringify({ ...checked.pinned, rights: checked.rights })],
+      [runId, checked.provider.id, JSON.stringify(checked.preparation)],
     )).rows[0]!
     if (!(await linkAttemptToReservationInTx(tx, { runId, attemptId: attempt.id })).ok) {
       throw new Error('translation_budget_link_failed')
@@ -214,13 +215,13 @@ export async function processTranslation(pool: Pool, runId: string, invoke: Mock
   await withTx(pool, async tx => {
     const run = await lockRun(tx, runId)
     if (run?.status !== 'running') return
-    const checked = await checkInput(tx, run)
+    const checked = await checkInput(tx, run, mock)
     const attempt = (await tx.query<{ id: string; result: string }>(
       "select id,result from siso.attempts where run_id=$1 and seq=1 and outcome='prepared'", [runId],
     )).rows[0]
     const reservation = await getReservationForRun(tx, runId)
     if (!checked || !attempt || reservation?.state !== 'reserved' || reservation.attempt_id !== attempt.id
-      || attempt.result !== JSON.stringify({ ...checked.pinned, rights: checked.rights })) {
+      || attempt.result !== JSON.stringify(checked.preparation)) {
       await failRun(tx, runId, 'dispatch_denied')
       return
     }
@@ -234,11 +235,10 @@ export async function processTranslation(pool: Pool, runId: string, invoke: Mock
       await failRun(tx, runId, 'budget_denied')
       return
     }
-    const { input, pinned, rights } = checked
-    const payload = { target: input.target, before: input.before, after: input.after, instruction }
+    const { input, pinned, rights, provider, request, expectedBodySha256 } = checked
     const contextHash = canonicalDigest({
-      purpose: mockRights.purpose, model, sourceId: run.source_id, version: input.version,
-      pinned, rights, payloadHash: canonicalDigest(payload),
+      purpose: request.purpose, model: provider.modelId, sourceId: run.source_id, version: input.version,
+      pinned, rights, providerId: provider.id, payloadHash: expectedBodySha256,
     })
     // 確定済みの準備Attemptに判定を関連付ける。純粋なモックの最終判定と成果は同じTxで確定する。
     await tx.query('savepoint translation_dispatch')
@@ -247,7 +247,7 @@ export async function processTranslation(pool: Pool, runId: string, invoke: Mock
        values ($1,$2,'dispatch',true,'["ALLOWED"]'::jsonb,'translation-mock-v1',$3)`,
       [runId, attempt.id, contextHash],
     )
-    const finalRights = await translationRights(tx, run.source_id, pinned.artifactId, true)
+    const finalRights = await translationRights(tx, run.source_id, pinned.artifactId, provider, true)
     if (!finalRights || JSON.stringify(finalRights) !== JSON.stringify(rights)) {
       await tx.query('rollback to savepoint translation_dispatch')
       await tx.query(
@@ -259,17 +259,37 @@ export async function processTranslation(pool: Pool, runId: string, invoke: Mock
       return
     }
     // 同一プロセス内の純粋なモックだけを呼ぶ。DB確定前の停止後も副作用なしで再計算できる。
-    const output = resultSchema.safeParse(invoke(payload))
-    if (!output.success) {
-      await failRun(tx, runId, 'mock_input_unsupported')
+    const result = await provider.invoke({ request, expectedBodySha256, signal })
+    if (!result.ok) {
+      if (result.ambiguous) {
+        const uncertain = await transitionCostInTx(tx, { runId, targetCostState: 'uncertain', reason: result.errorClass })
+        if (!uncertain.ok || uncertain.duplicate) throw new Error('translation_budget_uncertain_failed')
+        await tx.query("update siso.attempts set outcome='unknown', result=$2 where id=$1",
+          [attempt.id, JSON.stringify({ ...checked.preparation, errorClass: result.errorClass })])
+        await tx.query("update siso.runs set status='unknown', finalized_at=now() where id=$1", [runId])
+      } else {
+        await failRun(tx, runId, result.errorClass)
+      }
       return
     }
-    const cost = await transitionCostInTx(tx, { runId, targetCostState: 'settled', chargedCents: 0, reason: 'local_translation_mock' })
+    const output = readTranslationOutput(result.body)
+    const chargedCents = usdToReservedCents(result.costUsd)
+    const cost = await transitionCostInTx(tx, { runId, targetCostState: 'settled', chargedCents, reason: 'local_translation_mock' })
     if (!cost.ok || cost.duplicate) throw new Error('translation_budget_settlement_failed')
+    await tx.query(
+      'update siso.attempts set outcome=$2, usage_units=$3, result=$4, cost_cents=$5 where id=$1',
+      [attempt.id, output ? 'succeeded' : 'invalid_response', result.usage.totalTokens,
+        JSON.stringify({ ...checked.preparation, usage: result.usage, pricingVersion: result.pricingVersion }), chargedCents],
+    )
+    if (!output) {
+      await tx.query("update siso.runs set status='failed', finalized_at=now() where id=$1", [runId])
+      return
+    }
     const body = {
-      ...output.data, sourceText: input.target,
+      ...output, sourceText: input.target,
       reference: { sourceId: run.source_id, version: input.version, ...pinned, context: { previous: input.before !== null, next: input.after !== null } },
-      provenance: { runId, attemptId: attempt.id, rightsRevisionIds: rights, generatedAt: new Date().toISOString(), mock: true },
+      provenance: { runId, attemptId: attempt.id, rightsRevisionIds: rights, generatedAt: new Date().toISOString(), mock: true,
+        providerId: provider.id, requestBodySha256: result.requestBodySha256, settings: request.settings, usage: result.usage },
     }
     await tx.query('select pg_advisory_xact_lock(73901, hashtext($1::text))', [`${run.source_id}:${input.version}`])
     await tx.query(
@@ -278,7 +298,6 @@ export async function processTranslation(pool: Pool, runId: string, invoke: Mock
          from siso.artifacts where source_id=$1 and output_version=$2`,
       [run.source_id, input.version, JSON.stringify(body), runId, pinned.artifactId],
     )
-    await tx.query("update siso.attempts set outcome='succeeded' where id=$1", [attempt.id])
     await tx.query("update siso.runs set status='succeeded', finalized_at=now() where id=$1", [runId])
   })
 }
@@ -287,7 +306,7 @@ export function createTranslationTask(pool: Pool): Task {
   return async (payload, helpers) => {
     const { runId } = z.object({ runId: z.uuid() }).parse(payload)
     try {
-      await processTranslation(pool, runId)
+      await processTranslation(pool, runId, undefined, helpers.abortSignal)
     } catch (error) {
       if (helpers.job.attempts >= helpers.job.max_attempts) {
         await withTx(pool, async tx => {

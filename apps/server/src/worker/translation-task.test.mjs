@@ -17,6 +17,10 @@ import { registerRightsRevision } from '../c2/rights.ts'
 import { adoptEditorialRevision, createEditorialRevision } from '../editorial/service.ts'
 import { seedC2Fixture } from '../../tests-c2/helpers.mjs'
 import { createTranslationTask, enqueueTranslation, processTranslation, recoverExhaustedTranslations } from './translation-task.ts'
+import { readTranslationOutput, selectTranslationProvider, translationMockModel, translationProviderRequest, translationSettings } from '../evaluation/providers/translation.ts'
+import { sha256Hex } from '../c2/canon.ts'
+import { appendCostAdjustmentInTx } from '../c2/budget-ledger.ts'
+import { withTx } from '../c2/tx.ts'
 
 const adminUrl = process.env.SISO_TRANSLATION_TEST_ADMIN_URL
 const appUrl = process.env.SISO_TRANSLATION_TEST_APP_URL
@@ -25,6 +29,38 @@ const target = '翁は、雨降らば道を改むべしと言へり。'
 const after = 'そののち、皆おのおのの家へ帰りぬ。'
 const text = [before, target, after].join('\n\n')
 const modern = '老人は、雨が降ったら別の道を通るべきだと言った。'
+
+test('翻訳DTO・Provider選択・文脈ハッシュと応答を検証する', async t => {
+  const env = { ...process.env }
+  t.after(() => {
+    for (const key of ['SISO_TRANSLATION_PROVIDER', 'SISO_TRANSLATION_MOCK_ENABLED']) {
+      if (env[key] === undefined) delete process.env[key]
+      else process.env[key] = env[key]
+    }
+  })
+  process.env.SISO_TRANSLATION_MOCK_ENABLED = 'true'
+  process.env.SISO_TRANSLATION_PROVIDER = 'moonshot'
+  assert.equal(selectTranslationProvider(), null)
+  process.env.SISO_TRANSLATION_PROVIDER = 'local_mock'
+  assert.equal(selectTranslationProvider('unapproved'), null)
+  const adapter = selectTranslationProvider()
+  const request = translationProviderRequest.parse({
+    purpose: 'translation', sourceId: 1, artifactId: '00000000-0000-4000-8000-000000000001', version: 2,
+    mode: 'adopted', paragraph: 1, inputHash: 'a'.repeat(64), target, before, after,
+    instruction: '対象段落のみを訳してください。', promptVersion: 'v1', providerId: translationMockModel,
+    modelId: translationMockModel, settings: translationSettings,
+  })
+  for (const change of [{ purpose: 'ocr_evaluate' }, { target: '' }, { inputHash: 'bad' }, { images: [] }]) {
+    assert.equal(translationProviderRequest.safeParse({ ...request, ...change }).success, false)
+  }
+  const expectedBodySha256 = sha256Hex(adapter.buildRequestBody({ request }))
+  assert.equal((await adapter.invoke({ request: { ...request, before: after }, expectedBodySha256 })).errorClass, 'invalid_request')
+  const result = await adapter.invoke({ request, expectedBodySha256 })
+  assert.equal(result.ok, true)
+  assert.equal(result.requestBodySha256, expectedBodySha256)
+  assert.equal(readTranslationOutput(result.body).translation, modern)
+  assert.equal(readTranslationOutput('{"translation":1}'), null)
+})
 
 test('許諾済み合成史料の現代語訳を実API・Graphile・校訂画面で検証する', { skip: !adminUrl || !appUrl, timeout: 240_000 }, async t => {
   for (const raw of [adminUrl, appUrl]) {
@@ -61,6 +97,7 @@ test('許諾済み合成史料の現代語訳を実API・Graphile・校訂画面
   const budgetId = (await admin.query("insert into siso.budgets (label,limit_cents) values ('translation:mock:budget',2) returning id")).rows[0].id
   process.env.SISO_TRANSLATION_MOCK_ENABLED = 'true'
   process.env.SISO_TRANSLATION_MOCK_BUDGET_ID = budgetId
+  process.env.SISO_TRANSLATION_PROVIDER = 'local_mock'
 
   const fx = await seedC2Fixture(admin, storage, { visibility: 'member' })
   const actor = { id: fx.actorId, role: 'researcher', stopped: false }
@@ -394,6 +431,55 @@ test('許諾済み合成史料の現代語訳を実API・Graphile・校訂画面
 
   assert.deepEqual((await admin.query('select body from siso.artifacts where id=$1', [fx.rawId])).rows[0].body, original)
   assert.equal((await admin.query('select body from siso.source_revisions where source_id=$1 and version=2', [fx.sourceId])).rows[0].body, text)
+  assert.deepEqual((await admin.query('select reserved_cents,used_cents,uncertain_cents from siso.budgets where id=$1', [budgetId])).rows[0],
+    { reserved_cents: 0, used_cents: 0, uncertain_cents: 0 })
+
+  await worker.stop()
+  worker = undefined
+  const invalid = await queue(request)
+  await processTranslation(app, invalid, () => ({
+    body: '{"unexpected":true}', usage: { inputTokens: 3, outputTokens: 2, totalTokens: 5 },
+  }))
+  const readState = async runId => (await admin.query(
+    `select r.status,a.outcome,a.usage_units,b.state from siso.runs r
+     left join siso.attempts a on a.run_id=r.id left join siso.budget_reservations b on b.run_id=r.id
+     where r.id=$1`, [runId],
+  )).rows[0]
+  assert.deepEqual(await readState(invalid), { status: 'failed', outcome: 'invalid_response', usage_units: 5, state: 'settled' })
+  // 隔離したTask実行でタイムアウト後の保守確保が並行Runの予約を阻止することを確かめる。
+  await admin.query('update siso.budgets set limit_cents=1 where id=$1', [budgetId])
+  const timeoutRun = await queue(request)
+  const competingRun = await queue(request)
+  const calling = Promise.withResolvers()
+  let timeoutCalls = 0
+  const timed = processTranslation(app, timeoutRun, (_input, signal) => {
+    timeoutCalls++
+    calling.resolve()
+    return new Promise(resolve => signal.addEventListener('abort', () => resolve(null), { once: true }))
+  })
+  await Promise.race([calling.promise, timed.then(() => assert.fail('モック呼び出し前に終了'))])
+  await Promise.all([timed, processTranslation(app, competingRun, denied)])
+  assert.equal(timeoutCalls, 1)
+  assert.deepEqual(await readState(timeoutRun), { status: 'unknown', outcome: 'unknown', usage_units: 0, state: 'uncertain' })
+  assert.deepEqual(await readState(competingRun), { status: 'failed', outcome: null, usage_units: null, state: null })
+  await processTranslation(app, timeoutRun, denied)
+  assert.equal(await recoverExhaustedTranslations(app), 0)
+  await admin.query('update siso.budgets set limit_cents=2 where id=$1', [budgetId])
+  const missing = await queue(request)
+  await processTranslation(app, missing, () => ({ body: JSON.stringify(response), usage: null }))
+  assert.deepEqual(await readState(missing), { status: 'unknown', outcome: 'unknown', usage_units: 0, state: 'uncertain' })
+  await processTranslation(app, missing, denied)
+  assert.equal((await admin.query('select id from siso.artifacts where run_id=any($1)', [[invalid, timeoutRun, missing]])).rowCount, 0)
+  assert.deepEqual((await admin.query('select reserved_cents,used_cents,uncertain_cents from siso.budgets where id=$1', [budgetId])).rows[0],
+    { reserved_cents: 0, used_cents: 0, uncertain_cents: 2 })
+  for (const runId of [timeoutRun, missing]) {
+    const confirm = () => withTx(app, tx => appendCostAdjustmentInTx(tx, {
+      runId, confirmedCostCents: 0, adjustmentId: 'fixture-confirmed-no-charge',
+    }))
+    assert.deepEqual(await confirm(), { ok: true, duplicate: false, deltaCents: 0 })
+    assert.deepEqual(await confirm(), { ok: true, duplicate: true })
+    assert.equal((await readState(runId)).status, 'unknown')
+  }
   assert.deepEqual((await admin.query('select reserved_cents,used_cents,uncertain_cents from siso.budgets where id=$1', [budgetId])).rows[0],
     { reserved_cents: 0, used_cents: 0, uncertain_cents: 0 })
 })

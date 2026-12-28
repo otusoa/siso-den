@@ -54,7 +54,7 @@ Node.js 24.x と pnpm 12.29.0 を使用します。リポジトリ直下で `pnp
 
 ## AI現代語訳
 
-`/ocr-review?id=<史料ID>` の「AI現代語訳」から、正式採用本文または保存済みの校訂草稿の段落を選び、結果を履歴で確認できます。ローカルモックにも翻訳許諾と予算枠が必要です。[AI現代語訳の実装・API](docs/ai-translation.md)
+`/ocr-review?id=<史料ID>` の「AI現代語訳」から、正式採用本文または保存済みの校訂草稿の段落を選び、結果を履歴で確認できます。翻訳DTOは共通Provider Adapter契約に接続し、実行先は翻訳許諾と予算枠を確認したローカルモックに限定しています。[AI現代語訳の実装・API](docs/ai-translation.md)
 
 ## Phase C2（外部送信安全基盤：ローカルstub専用・実Provider通信禁止）
 

@@ -54,9 +54,9 @@ export type PriceBook = {
   outputUsdPerMillion: number
 }
 
-export type ProviderCallSuccess = {
+export type ProviderCallSuccess<K extends string = ProviderKind> = {
   ok: true
-  provider: ProviderKind
+  provider: K
   modelId: string
   body: string
   usage: TokenUsage
@@ -73,9 +73,9 @@ export type ProviderCallSuccess = {
   requestBodySha256: string
 }
 
-export type ProviderCallFailure = {
+export type ProviderCallFailure<K extends string = ProviderKind> = {
   ok: false
-  provider: ProviderKind
+  provider: K
   modelId: string
   errorClass: ProviderErrorClass
   message: string
@@ -90,16 +90,16 @@ export type ProviderCallFailure = {
   body?: string
 }
 
-export type ProviderCallResult = ProviderCallSuccess | ProviderCallFailure
+export type ProviderCallResult<K extends string = ProviderKind> = ProviderCallSuccess<K> | ProviderCallFailure<K>
 
-export interface ProviderAdapter {
-  readonly kind: ProviderKind
+export interface ProviderAdapter<Input = ProviderCallInput, K extends string = ProviderKind> {
+  readonly kind: K
   readonly modelId: string
   // attempts.provider に記録する識別子（モデルIDも明示し来歴を分離する）
   readonly id: string
   // リクエストボディ生成（ハッシュ事前計算・比較Manifestのペイロードハッシュ記録にも使用）
-  buildRequestBody(input: ProviderCallInput): string
-  invoke(input: ProviderCallInput): Promise<ProviderCallResult>
+  buildRequestBody(input: Input): string
+  invoke(input: Input): Promise<ProviderCallResult<K>>
 }
 
 export type BudgetScopeConfig = {

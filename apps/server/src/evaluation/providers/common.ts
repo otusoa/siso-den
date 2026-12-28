@@ -1,7 +1,7 @@
-import type { PriceBook, ProviderErrorClass, ProviderImage, ProviderKind, TokenUsage } from './types.ts'
+import type { PriceBook, ProviderErrorClass, ProviderImage, TokenUsage } from './types.ts'
 
-export function makeFailure(args: {
-  provider: ProviderKind
+export function makeFailure<K extends string>(args: {
+  provider: K
   modelId: string
   errorClass: ProviderErrorClass
   message: string
