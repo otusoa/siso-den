@@ -35,3 +35,39 @@
 検出率・誤指摘率は少数の合成領域に対する評価器の観測。実史料の精度指標や正式合格へ一般化しない。CER・WERは今回算出していない。
 
 同一入力を新規セッション2回で評価した後続結果は[OCR-QA-02 独立反復検証](ocr-qa-02.md)を参照する。
+
+## 2026-12-29 追記: §9「指標と証拠の区分」「送信・費用」の検証
+
+Track B の413調査などから Track A の OCR-QA-01 へ戻り、[設計書](ocr-qa-01.md) §9 の未検証だった2項目を確認した。外部送信・実課金・実史料は使用していない。
+
+### 指標と証拠の区分（CER・WER）
+
+[ocr_qa_reference.py](../lib/ocr_qa_reference.py) と [test_ocr_qa_reference.py](../lib/test_ocr_qa_reference.py) を追加した。文字単位の Levenshtein 距離を置換・削除・挿入に分解し（同距離時は斜め→削除→挿入の決定的バックトレース）、CER は `(置換＋削除＋挿入)/参照文字数` で計算する。既定は正規化なし（`normalization: "none"`）で、IVS・異体字を同一視しない。
+
+- 手計算との一致: 置換1・削除1・挿入1の個別例（各 `1/7`）、異体字・IVS差（IVS `U+E0100` の有無は原表記のコードポイント差として計数）、WER（分割方法・辞書版を固定した場合に置換1・挿入1／分母3で `2/3`）が実装値と一致した。
+- 算出見送りの区分: 参照なし（`reference_missing`）、参照未確認（`reference_unverified`）、分母0（`empty_reference`）、判読不能（`hypothesis_unreadable`）、単位・正規化・WER分割が未確定（`unit_undefined`）はすべて `status: "withheld"`・`value: null` と理由付きで返し、CERや正答率を推定しない。`unsure` 応答や未独立校合の参照を確定指標へ混ぜない。
+- 合成標本での算出: 合成生成時の埋込み文字列（独立人間校合済みの実史料参照ではない）を参照に `SAMPLES` 12領域を計算し、非clearの6領域すべてで `distance=1`・clearの6領域で `0`、全領域連結の原表記比較で置換2・削除2・挿入2、距離6・分母93・CER=`6/93` を確認した。結果JSONはGit管理外の `.data/ocr-qa01-cer-reference.json` に保存（再生成コマンド: `& .data/ocr-env/Scripts/python.exe lib/ocr_qa_reference.py .data/ocr-qa01-cer-reference.json`）。
+- テスト実行: `.data/ocr-env/Scripts/python.exe -m unittest discover -s lib -p 'test_ocr*.py'` で **16件 OK**（合成PDFのOCRスモーク含む）。
+
+### 送信・費用（既存製品評価経路の隔離再検証）
+
+QA-06/07 で実装した製品評価経路が §9 の送信・費用条件をどこまで満たすか、隔離PostgreSQL（`siso-qa06-isolated`、`127.0.0.1:55436`）の新規専用DB `siso_qa07_qa01_recheck` で再実行して確認した。`apps/server` から実行:
+
+```powershell
+$env:SISO_QA07_DB_URL="postgresql://postgres:<ローカル管理者パスワード>@127.0.0.1:55436/siso_qa07_qa01_recheck"
+node --experimental-transform-types --test src/evaluation/product.test.ts
+```
+
+`--experimental-transform-types` がないと `input.ts` の TypeScript parameter property で strip-only モードが構文エラーになるため付ける。結果は **15テスト中 13 pass・fail 0・skip 2**（skip は `SISO_QA07_BROWSER=1` を必要とするブラウザUIの2件で、送信・費用の判定対象外）。所要約94秒。
+
+| §9 送信・費用の条件 | 今回の確認 |
+| --- | --- |
+| 拒否時の通信ゼロ | 許諾拒否・送信直前の許諾失効・予算不足・送信前記録失敗、およびモック無効時に実Provider環境変数があっても拒否される経路で、送信・成果ともに0件 |
+| 二重確定・二重精算ゼロ | 再試行冪等性・完了後の再投入で、重複送信・重複精算・重複成果が発生しないことを確認 |
+| 送達不明は照合へ・取消後の再送なし | `unknown` 結果は再試行時に `reconcile` を優先して再送0件。`unknown` 後の取消競合でも照合・精算（lost時は予約返却）され成果は残らない |
+| 予算の上限超過ゼロ | 今回は予算不足での拒否を確認。並行予約で上限を守ることはQA-06の隔離検証記録（本ファイルには再実測しない）を参照 |
+| 試行別の所要時間・使用量・費用状態 | `siso.attempts` に `outcome`（`settled`/`lost`）・`usage_units`・精算額が残ることは確認。試行別 `durationMs` の独立カラム保存はなく、実Provider経路のみ Attempt `result` の `meta` に `durationMs`・`costUsd` を残す（[QA-08](ocr-qa-08.md)）。モック経路の所要時間の独立記録は未確認 |
+
+### 引き続き保留の判定
+
+§9 の「指標と証拠の区分」は合成固定参照で手計算一致を確認したが、独立人間校合済み参照でのCER検証ではない。「送信・費用」もモック・隔離DBでの確認であり、実Providerでの課金不明や本番DBの予算競合の網羅検証ではない。また「評価器の効果・限界」で求める事前合意した種別別・全体の判定条件は未合意のままである。したがって OCR-QA-01 の設計書合格判定は **引き続き保留** とし、`decisions.yml` や登録PoCの状態は変更しない。
